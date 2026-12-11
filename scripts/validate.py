@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate a release candidate on the native K3 host or inside QEMU."""
+"""在 QEMU 中验证发布候选包。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from release_lib import (
-    REQUIRED_K3_TESTS,
+    REQUIRED_VALIDATION_TESTS,
+    VALIDATION_TARGET,
     ReleaseError,
     fetch_candidate_policy,
     load_manifest,
@@ -62,8 +63,7 @@ def parser() -> argparse.ArgumentParser:
     source = result.add_mutually_exclusive_group(required=True)
     source.add_argument("--run-id")
     source.add_argument("--candidate-dir", type=Path, help="本地构建的候选目录")
-    result.add_argument("--target", choices=("k3", "qemu"), default="k3")
-    result.add_argument("--ssh-host", default="k3")
+    result.add_argument("--target", choices=("qemu",), default="qemu")
     result.add_argument("--policy", type=Path, default=DEFAULT_POLICY)
     result.add_argument(
         "--candidate-policy",
@@ -80,7 +80,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--qemu-cpus", type=positive_int, default=4)
     result.add_argument("--qemu-memory-mib", type=positive_int, default=4096)
     result.add_argument("--qemu-boot-timeout", type=positive_finite, default=900.0)
-    result.add_argument("--timeout-scale", type=positive_finite)
+    result.add_argument("--timeout-scale", type=positive_finite, default=10.0)
     return result
 
 
@@ -117,13 +117,9 @@ def github_run(
 
 def checked_remote_directory(value: str) -> str:
     value = value.strip()
-    if re.fullmatch(r"/tmp/codex-riscv64-k3\.[A-Za-z0-9]+", value):
+    if re.fullmatch(r"/tmp/codex-riscv64-qemu\.[A-Za-z0-9]+", value):
         return value
     raise ReleaseError(f"unsafe remote temporary directory: {value!r}")
-
-
-def target_name(target: str) -> str:
-    return "native-k3" if target == "k3" else "qemu-system-riscv64"
 
 
 class SmokeReportError(ReleaseError):
@@ -142,15 +138,14 @@ def _remaining(deadline: float, requested: float) -> float:
 
 
 def _failure_report(
-    target: str,
     error: BaseException,
     qemu_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     report = {
         "schema_version": 1,
-        "validation_target": target_name(target),
+        "validation_target": VALIDATION_TARGET,
         "overall": "fail",
-        "tests": {name: "not-run" for name in REQUIRED_K3_TESTS},
+        "tests": {name: "not-run" for name in REQUIRED_VALIDATION_TESTS},
         "details": {"validator": str(error)[-4_000:]},
         "finished_at": dt.datetime.now(dt.timezone.utc).isoformat(),
     }
@@ -171,11 +166,10 @@ def _mark_report_failed(path: Path, error: BaseException) -> None:
     write_json(path, report)
 
 
-def _assert_guest_report(target: str, raw_report: dict[str, Any]) -> None:
-    expected_target = target_name(target)
-    if raw_report.get("validation_target") != expected_target:
+def _assert_guest_report(raw_report: dict[str, Any]) -> None:
+    if raw_report.get("validation_target") != VALIDATION_TARGET:
         raise ReleaseError(
-            f"smoke report target {raw_report.get('validation_target')!r} does not match {expected_target}"
+            f"验证报告的目标必须为 {VALIDATION_TARGET}"
         )
     host = raw_report.get("host")
     if (
@@ -186,12 +180,12 @@ def _assert_guest_report(target: str, raw_report: dict[str, Any]) -> None:
         raise ReleaseError("validation guest is not Linux/riscv64")
     if raw_report.get("overall") != "pass":
         raise ReleaseError(
-            f"{target_name(target)} smoke tests failed; inspect the saved report"
+            f"{VALIDATION_TARGET} smoke tests failed; inspect the saved report"
         )
     tests = raw_report.get("tests")
     if not isinstance(tests, dict):
         raise ReleaseError("smoke report has no test map")
-    missing = [name for name in REQUIRED_K3_TESTS if tests.get(name) != "pass"]
+    missing = [name for name in REQUIRED_VALIDATION_TESTS if tests.get(name) != "pass"]
     if missing:
         raise ReleaseError(f"required smoke tests did not pass: {missing}")
 
@@ -219,12 +213,11 @@ def _run_smoke(
     temporary: Path,
     logs: Path,
     *,
-    target: str,
     timeout_scale: float,
     deadline: float,
 ) -> dict[str, Any]:
     remote = connection.run(
-        ["mktemp", "-d", "/tmp/codex-riscv64-k3.XXXXXXXX"],
+        ["mktemp", "-d", "/tmp/codex-riscv64-qemu.XXXXXXXX"],
         capture=True,
         timeout=_remaining(deadline, 60),
     )
@@ -256,8 +249,6 @@ def _run_smoke(
                     f"{remote_dir}/candidate",
                     "--output",
                     remote_report,
-                    "--validation-target",
-                    target_name(target),
                     "--timeout-scale",
                     str(timeout_scale),
                 ],
@@ -298,7 +289,7 @@ def _run_smoke(
         if smoke_error is not None:
             raise SmokeReportError(str(smoke_error), raw_report) from smoke_error
         try:
-            _assert_guest_report(target, raw_report)
+            _assert_guest_report(raw_report)
         except ReleaseError as error:
             raise SmokeReportError(str(error), raw_report) from error
         return raw_report
@@ -359,12 +350,7 @@ def _check_local_report_paths(output: Path, logs: Path, candidate_dir: Path) -> 
 
 def _validate(args: argparse.Namespace) -> Path:
     deadline = time.monotonic() + OVERALL_DEADLINE
-    timeout_scale = (
-        args.timeout_scale
-        if args.timeout_scale is not None
-        else (1.0 if args.target == "k3" else 10.0)
-    )
-    output = args.output or ROOT / "analysis" / f"{args.target}-report-unknown.json"
+    output = args.output or ROOT / "analysis" / "qemu-report-unknown.json"
     logs = output.with_name(f"{output.stem}-logs")
     local_dir = args.candidate_dir.resolve() if args.candidate_dir is not None else None
     if local_dir is not None:
@@ -373,9 +359,7 @@ def _validate(args: argparse.Namespace) -> Path:
                 "--candidate-policy、--skip-attestation 和 --request-publish 仅适用于 --run-id"
             )
         _check_local_report_paths(output, logs, local_dir)
-        if args.target == "qemu" and args.qemu_cache_dir.resolve().is_relative_to(
-            local_dir
-        ):
+        if args.qemu_cache_dir.resolve().is_relative_to(local_dir):
             raise ReleaseError("QEMU 缓存必须位于本地候选目录之外")
     temporary = Path(tempfile.mkdtemp(prefix="codex-riscv64-validation."))
     report_written = False
@@ -383,13 +367,10 @@ def _validate(args: argparse.Namespace) -> Path:
     manifest = None
     qemu_metadata: dict[str, Any] | None = None
     qemu: Any | None = None
-    connection: SSHConnection | None = None
     try:
         repository = load_policy(args.policy).distribution.repository
         if args.run_id is not None and not args.run_id.isdigit():
             raise ReleaseError("--run-id must be numeric")
-        if args.target == "k3":
-            connection = SSHConnection(args.ssh_host)
         if local_dir is None:
             candidate_dir, candidate_policy, run_info = _download_candidate(
                 args, repository, temporary, deadline
@@ -399,7 +380,7 @@ def _validate(args: argparse.Namespace) -> Path:
         manifest = load_manifest(candidate_policy, candidate_dir / "release-lock.json")
         report_output = (
             args.output
-            or ROOT / "analysis" / f"{args.target}-report-{manifest.release_tag}.json"
+            or ROOT / "analysis" / f"qemu-report-{manifest.release_tag}.json"
         )
         report_logs = report_output.with_name(f"{report_output.stem}-logs")
         if local_dir is not None:
@@ -447,47 +428,30 @@ def _validate(args: argparse.Namespace) -> Path:
                     timeout=_remaining(deadline, 600),
                 )
 
-        if args.target == "qemu":
-            qemu = _qemu_session(args, temporary, logs, deadline)
-            qemu_metadata = dict(qemu.metadata)
-            with qemu as vm:
-                connection = vm.connection
-                raw_report = _run_smoke(
-                    connection,
-                    candidate,
-                    smoke_dir,
-                    temporary,
-                    logs,
-                    target=args.target,
-                    timeout_scale=timeout_scale,
-                    deadline=deadline,
-                )
-                qemu_metadata = dict(vm.metadata)
-        else:
-            assert connection is not None
+        qemu = _qemu_session(args, temporary, logs, deadline)
+        qemu_metadata = dict(qemu.metadata)
+        with qemu as vm:
             raw_report = _run_smoke(
-                connection,
+                vm.connection,
                 candidate,
                 smoke_dir,
                 temporary,
                 logs,
-                target=args.target,
-                timeout_scale=timeout_scale,
+                timeout_scale=args.timeout_scale,
                 deadline=deadline,
             )
-            qemu_metadata = None
+            qemu_metadata = dict(vm.metadata)
 
         report = {
             **raw_report,
-            "validation_target": target_name(args.target),
-            **({"qemu": qemu_metadata} if qemu_metadata is not None else {}),
+            "qemu": qemu_metadata,
             **binding,
             "validated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         }
         write_json(output, report)
         report_written = True
         preflight_publish(manifest, candidate_dir, output, expected_run_id=args.run_id)
-        print(f"{target_name(args.target)} report: {output}")
+        print(f"QEMU 验证报告 {output}")
         if args.request_publish:
             encoded = base64.b64encode(output.read_bytes()).decode("ascii")
             run(
@@ -503,7 +467,7 @@ def _validate(args: argparse.Namespace) -> Path:
                     "-f",
                     f"candidate_run_id={args.run_id}",
                     "-f",
-                    f"k3_report_b64={encoded}",
+                    f"qemu_report_b64={encoded}",
                 ],
                 timeout=_remaining(deadline, 120),
             )
@@ -521,7 +485,7 @@ def _validate(args: argparse.Namespace) -> Path:
             except (OSError, ReleaseError, json.JSONDecodeError):
                 pass
         else:
-            failure = _failure_report(args.target, error, qemu_metadata)
+            failure = _failure_report(error, qemu_metadata)
             raw_failure = getattr(error, "report", None)
             if isinstance(raw_failure, dict):
                 failure.update(raw_failure)

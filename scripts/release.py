@@ -153,12 +153,10 @@ def parser() -> argparse.ArgumentParser:
     )
     preflight.add_argument("--candidate-dir", type=Path, required=True)
     preflight.add_argument(
-        "--k3-report",
         "--report",
-        dest="k3_report",
         type=Path,
         required=True,
-        help="validation report (formal asset name: k3-report.json)",
+        help="QEMU 验证报告",
     )
     report_identity = preflight.add_mutually_exclusive_group(required=True)
     report_identity.add_argument("--run-id")
@@ -469,19 +467,19 @@ def main() -> int:
         candidate, report = preflight_publish(
             manifest,
             args.candidate_dir,
-            args.k3_report,
+            args.report,
             expected_run_id=args.run_id,
         )
         github_output(
             {
                 "release_tag": candidate["release_tag"],
                 "candidate_head_sha": candidate["candidate_head_sha"],
-                "validation_target": report.get("validation_target", "native-k3"),
+                "validation_target": report["validation_target"],
             }
         )
         print(
             json.dumps(
-                {"candidate": candidate, "k3_report": report},
+                {"candidate": candidate, "validation_report": report},
                 indent=2,
                 sort_keys=True,
             )

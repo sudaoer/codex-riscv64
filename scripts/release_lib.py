@@ -49,6 +49,8 @@ V8_INPUT_DIRECTORIES = (
     "third_party/v8",
 )
 SOURCE_NORMALIZATION_REVISION = 1
+VALIDATION_REPORT_NAME = "qemu-report.json"
+VALIDATION_TARGET = "qemu-system-riscv64"
 REQUIRED_VALIDATION_TESTS = (
     "installer",
     "codex-version",
@@ -60,8 +62,6 @@ REQUIRED_VALIDATION_TESTS = (
     "responses-proxy-help",
     "code-mode-stdio",
 )
-# Compatibility name for callers and reports produced before QEMU support.
-REQUIRED_K3_TESTS = REQUIRED_VALIDATION_TESTS
 
 
 class ReleaseError(RuntimeError):
@@ -75,7 +75,7 @@ class Distribution:
     revision: int
     target: str
     candidate_retention_days: int
-    k3_report_max_age_days: int
+    validation_report_max_age_days: int
 
 
 @dataclasses.dataclass(frozen=True)
@@ -133,9 +133,9 @@ class PolicyDocument:
         if self.distribution.target != TARGET:
             errors.append(f"stable target must be {TARGET}")
         if self.distribution.candidate_retention_days < 8:
-            errors.append("candidate retention must cover the seven-day K3 window")
-        if not 1 <= self.distribution.k3_report_max_age_days <= 7:
-            errors.append("K3 report age must be between one and seven days")
+            errors.append("候选包保留期必须覆盖七天的验证报告有效期")
+        if not 1 <= self.distribution.validation_report_max_age_days <= 7:
+            errors.append("验证报告有效期必须在一到七天之间")
         if self.upstream_repository != "openai/codex":
             errors.append("upstream repository must be openai/codex")
         if VERSION_RE.fullmatch(self.zig) is None:
@@ -1303,7 +1303,7 @@ def formal_release_asset_names(manifest: Manifest) -> tuple[str, ...]:
         "release.json",
         "SHA256SUMS",
         "candidate.json",
-        "k3-report.json",
+        VALIDATION_REPORT_NAME,
     )
 
 
@@ -1881,46 +1881,36 @@ def validate_validation_report(
     if report.get("release_tag") != manifest.release_tag:
         raise ReleaseError("validation report release tag does not match manifest")
 
-    has_validation_target = "validation_target" in report
-    validation_target = report.get("validation_target")
-    if not has_validation_target:
-        if origin == "local":
-            raise ReleaseError("local validation report has no validation target")
-        # Reports produced by the original K3 validator predate the target
-        # field and are accepted as native K3 evidence.
-        validation_target = "native-k3"
-    elif validation_target not in ("native-k3", "qemu-system-riscv64"):
-        raise ReleaseError("validation report has an unknown validation target")
+    if report.get("validation_target") != VALIDATION_TARGET:
+        raise ReleaseError(f"验证报告的目标必须为 {VALIDATION_TARGET}")
 
-    if has_validation_target:
-        host = report.get("host")
-        if not isinstance(host, Mapping):
-            raise ReleaseError("validation report host metadata is required")
-        if host.get("system") != "Linux":
-            raise ReleaseError("validation report host system must be Linux")
-        if host.get("machine") != "riscv64":
-            raise ReleaseError("validation report host machine must be riscv64")
+    host = report.get("host")
+    if not isinstance(host, Mapping):
+        raise ReleaseError("validation report host metadata is required")
+    if host.get("system") != "Linux":
+        raise ReleaseError("validation report host system must be Linux")
+    if host.get("machine") != "riscv64":
+        raise ReleaseError("validation report host machine must be riscv64")
 
-        if validation_target == "qemu-system-riscv64":
-            uid = host.get("uid")
-            if isinstance(uid, bool) or not isinstance(uid, int) or uid <= 0:
-                raise ReleaseError("QEMU validation report host.uid must be positive")
-            qemu = report.get("qemu")
-            if not isinstance(qemu, Mapping):
-                raise ReleaseError("QEMU validation report qemu metadata is required")
-            if qemu.get("accelerator") != "tcg":
-                raise ReleaseError("QEMU validation report accelerator must be tcg")
-            if qemu.get("machine") != "virt":
-                raise ReleaseError("QEMU validation report machine must be virt")
-            if not isinstance(qemu.get("version"), str) or not qemu["version"].strip():
-                raise ReleaseError("QEMU validation report version is required")
-            image_url = qemu.get("image_url")
-            parsed_url = urllib.parse.urlparse(image_url) if isinstance(image_url, str) else None
-            if parsed_url is None or parsed_url.scheme != "https" or not parsed_url.netloc:
-                raise ReleaseError("QEMU validation report image_url must be HTTPS")
-            image_sha256 = qemu.get("image_sha256")
-            if not isinstance(image_sha256, str) or re.fullmatch(r"[0-9a-fA-F]{64}", image_sha256) is None:
-                raise ReleaseError("QEMU validation report image_sha256 must be 64 hex characters")
+    uid = host.get("uid")
+    if isinstance(uid, bool) or not isinstance(uid, int) or uid <= 0:
+        raise ReleaseError("QEMU validation report host.uid must be positive")
+    qemu = report.get("qemu")
+    if not isinstance(qemu, Mapping):
+        raise ReleaseError("QEMU validation report qemu metadata is required")
+    if qemu.get("accelerator") != "tcg":
+        raise ReleaseError("QEMU validation report accelerator must be tcg")
+    if qemu.get("machine") != "virt":
+        raise ReleaseError("QEMU validation report machine must be virt")
+    if not isinstance(qemu.get("version"), str) or not qemu["version"].strip():
+        raise ReleaseError("QEMU validation report version is required")
+    image_url = qemu.get("image_url")
+    parsed_url = urllib.parse.urlparse(image_url) if isinstance(image_url, str) else None
+    if parsed_url is None or parsed_url.scheme != "https" or not parsed_url.netloc:
+        raise ReleaseError("QEMU validation report image_url must be HTTPS")
+    image_sha256 = qemu.get("image_sha256")
+    if not isinstance(image_sha256, str) or re.fullmatch(r"[0-9a-fA-F]{64}", image_sha256) is None:
+        raise ReleaseError("QEMU validation report image_sha256 must be 64 hex characters")
 
     if report.get("overall") != "pass":
         raise ReleaseError("validation report did not pass")
@@ -1937,19 +1927,15 @@ def validate_validation_report(
     current = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
     if finished_at > current + dt.timedelta(minutes=5):
         raise ReleaseError("validation report is dated in the future")
-    max_age = dt.timedelta(days=manifest.distribution.k3_report_max_age_days)
+    max_age = dt.timedelta(days=manifest.distribution.validation_report_max_age_days)
     if current - finished_at > max_age:
         raise ReleaseError("validation report is too old to publish")
-
-
-# Compatibility name for callers using the original K3-only API.
-validate_k3_report = validate_validation_report
 
 
 def preflight_publish(
     manifest: Manifest,
     candidate_dir: Path,
-    k3_report_path: Path,
+    report_path: Path,
     *,
     expected_run_id: str | None = None,
     now: dt.datetime | None = None,
@@ -1963,7 +1949,7 @@ def preflight_publish(
         and str(candidate["candidate_run_id"]) != expected_run_id
     ):
         raise ReleaseError("requested run ID does not match candidate metadata")
-    report = read_json_object(k3_report_path)
+    report = read_json_object(report_path)
     validate_validation_report(manifest, candidate, report, now=now)
     return candidate, report
 

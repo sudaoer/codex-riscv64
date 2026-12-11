@@ -20,11 +20,10 @@ import remote_smoke  # noqa: E402
 
 
 class RemoteSmokeTests(unittest.TestCase):
-    def test_parser_target_and_positive_timeout_scale(self) -> None:
+    def test_parser_requires_positive_timeout_scale(self) -> None:
         args = remote_smoke.parser().parse_args(
             ["--candidate-dir", "candidate", "--output", "report"]
         )
-        self.assertEqual(args.validation_target, "native-k3")
         self.assertEqual(args.timeout_scale, 1.0)
         args = remote_smoke.parser().parse_args(
             [
@@ -32,13 +31,10 @@ class RemoteSmokeTests(unittest.TestCase):
                 "candidate",
                 "--output",
                 "report",
-                "--validation-target",
-                "qemu-system-riscv64",
                 "--timeout-scale",
                 "2.5",
             ]
         )
-        self.assertEqual(args.validation_target, "qemu-system-riscv64")
         self.assertEqual(args.timeout_scale, 2.5)
         with self.assertRaises(SystemExit):
             remote_smoke.parser().parse_args(
@@ -88,7 +84,7 @@ class RemoteSmokeTests(unittest.TestCase):
     def test_qemu_host_info_records_guest_userns_setting(self) -> None:
         with patch.object(remote_smoke.Path, "read_text", return_value="0\n"):
             with patch.object(remote_smoke.os, "getuid", return_value=123):
-                info = remote_smoke.host_info("qemu-system-riscv64")
+                info = remote_smoke.host_info()
         self.assertEqual(info["uid"], 123)
         self.assertEqual(info["apparmor_restrict_unprivileged_userns"], "0")
 
@@ -101,8 +97,6 @@ class RemoteSmokeTests(unittest.TestCase):
                 directory,
                 "--output",
                 str(output),
-                "--validation-target",
-                "qemu-system-riscv64",
             ]
             with (
                 patch.object(sys, "argv", argv),

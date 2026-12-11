@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from release_lib import (
+    VALIDATION_REPORT_NAME,
     Manifest,
     ReleaseError,
     formal_release_asset_names,
@@ -43,7 +44,6 @@ LOCK_BRANCH = "heads/automation/stable-release-lock"
 LOCK_REF = f"refs/{LOCK_BRANCH}"
 MAIN_BRANCH = "heads/main"
 LOCK_WAIT_SECONDS = 120
-REPORT_NAME = "k3-report.json"
 
 
 class UnconfirmedPublication(ReleaseError):
@@ -347,7 +347,7 @@ def publish_release(
     expected = {
         **candidate["assets"],
         "candidate.json": _metadata_record(candidate_dir / "candidate.json", candidate),
-        REPORT_NAME: _metadata_record(report_path, report),
+        VALIDATION_REPORT_NAME: _metadata_record(report_path, report),
     }
     if set(expected) != set(formal_release_asset_names(manifest)):
         raise ReleaseError("正式发布的文件清单与策略不符")
@@ -356,7 +356,7 @@ def publish_release(
     ).hexdigest()
     marker = f"<!-- codex-riscv64 release-assets sha256:{fingerprint} -->"
     primary_paths = {name: candidate_dir / name for name in expected}
-    primary_paths[REPORT_NAME] = report_path
+    primary_paths[VALIDATION_REPORT_NAME] = report_path
 
     token = _token()
     api = GitHub(token, repository, request=_request)
@@ -390,7 +390,7 @@ def publish_release(
                     if run_id is not None
                     else "维护者本地构建"
                 )
-                target = report.get("validation_target", "native-k3")
+                target = report["validation_target"]
                 body = (
                     f"Linux/riscv64 的非官方 Codex 构建。\n\n"
                     f"来源为{source}，已通过 `{target}` 验证和发布预检。\n\n{marker}\n"
@@ -438,18 +438,18 @@ def main() -> int:
     parser.add_argument("--policy", type=Path, required=True)
     parser.add_argument("--release-lock", type=Path, required=True)
     parser.add_argument("--candidate-dir", type=Path, required=True)
-    parser.add_argument("--k3-report", type=Path, required=True)
+    parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
     args = parser.parse_args()
     try:
         manifest = load_manifest(args.policy, args.release_lock)
         candidate, report = preflight_publish(
-            manifest, args.candidate_dir, args.k3_report, expected_run_id=args.run_id
+            manifest, args.candidate_dir, args.report, expected_run_id=args.run_id
         )
         result = publish_release(
             manifest,
             args.candidate_dir,
-            args.k3_report,
+            args.report,
             candidate=candidate,
             report=report,
         )

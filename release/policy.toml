@@ -6,7 +6,7 @@ channel = "stable"
 revision = 1
 target = "riscv64gc-unknown-linux-musl"
 candidate_retention_days = 14
-k3_report_max_age_days = 7
+validation_report_max_age_days = 7
 
 [upstream]
 repository = "openai/codex"

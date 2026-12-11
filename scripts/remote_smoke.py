@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the exact release-candidate bytes on a native Linux/riscv64 host."""
+"""在 QEMU 的 Linux/riscv64 客体中运行候选包。"""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 
+VALIDATION_TARGET = "qemu-system-riscv64"
 TEST_NAMES = (
     "installer",
     "codex-version",
@@ -54,11 +55,6 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--candidate-dir", type=Path, required=True)
     result.add_argument("--output", type=Path, required=True)
-    result.add_argument(
-        "--validation-target",
-        choices=("native-k3", "qemu-system-riscv64"),
-        default="native-k3",
-    )
     result.add_argument("--timeout-scale", type=positive_finite, default=1.0)
     return result
 
@@ -515,7 +511,7 @@ def extract(archive: Path, destination: Path) -> None:
         value.extractall(destination, filter="data")
 
 
-def host_info(validation_target: str) -> dict[str, Any]:
+def host_info() -> dict[str, Any]:
     host: dict[str, Any] = {
         "system": platform.system(),
         "machine": platform.machine(),
@@ -523,12 +519,11 @@ def host_info(validation_target: str) -> dict[str, Any]:
         "python": platform.python_version(),
         "uid": os.getuid(),
     }
-    if validation_target == "qemu-system-riscv64":
-        setting = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
-        try:
-            host["apparmor_restrict_unprivileged_userns"] = setting.read_text().strip()
-        except OSError as error:
-            host["apparmor_restrict_unprivileged_userns"] = f"unavailable: {error}"
+    setting = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+    try:
+        host["apparmor_restrict_unprivileged_userns"] = setting.read_text().strip()
+    except OSError as error:
+        host["apparmor_restrict_unprivileged_userns"] = f"unavailable: {error}"
     return host
 
 
@@ -542,7 +537,6 @@ def main() -> int:
     target = "riscv64gc-unknown-linux-musl"
     tests = {name: "not-run" for name in TEST_NAMES}
     details: dict[str, str] = {}
-    validation_target = args.validation_target
     host: dict[str, Any] = {}
     work: Path | None = None
     interrupted = False
@@ -558,10 +552,10 @@ def main() -> int:
                 raise
 
     try:
-        host = host_info(validation_target)
+        host = host_info()
         if host["system"] != "Linux" or host["machine"] != "riscv64":
             raise SmokeError(
-                f"{validation_target} smoke requires Linux/riscv64; "
+                f"{VALIDATION_TARGET} smoke requires Linux/riscv64; "
                 f"got {host['system']}/{host['machine']}"
             )
         work = Path(tempfile.mkdtemp(prefix="codex-riscv64-smoke."))
@@ -673,7 +667,7 @@ def main() -> int:
     finally:
         report = {
             "schema_version": 1,
-            "validation_target": validation_target,
+            "validation_target": VALIDATION_TARGET,
             "overall": "pass"
             if all(value == "pass" for value in tests.values())
             else "fail",

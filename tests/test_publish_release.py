@@ -140,7 +140,7 @@ class PublishReleaseTests(unittest.TestCase):
             Toolchain("1.95.0", policy.zig, "152.2.0"),
         )
         self.names = set(formal_release_asset_names(self.manifest))
-        for name in self.names - {"candidate.json", "k3-report.json"}:
+        for name in self.names - {"candidate.json", "qemu-report.json"}:
             (self.candidate_dir / name).write_text(name, encoding="utf-8")
         self.candidate = {
             "candidate_head_sha": COMMIT,
@@ -300,7 +300,7 @@ class PublishReleaseTests(unittest.TestCase):
             "test-lock.json",
             "--candidate-dir",
             str(self.candidate_dir),
-            "--k3-report",
+            "--report",
             str(self.report_path),
             "--run-id",
             "123",

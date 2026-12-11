@@ -220,20 +220,57 @@ class SchedulingTests(unittest.TestCase):
             retry,
         )
 
-    def test_capacity_two_dispatches_oldest_versions_and_preserves_remaining_queue(
-        self,
-    ) -> None:
-        self.schedule(["0.160.0", "0.159.10", "0.159.3"])
+    def test_only_highest_stable_version_is_scheduled_across_polls(self) -> None:
+        versions = ["0.159.10", "0.159.9", "0.159.3"]
+        self.schedule(versions)
+        self.schedule(versions, now=LATER)
         self.assertEqual(
             [record["version"] for _, record in self.client.dispatched],
-            ["0.159.3", "0.159.10"],
+            ["0.159.10"],
         )
-        queued = [
-            record["version"]
-            for record in self.state["tasks"].values()
-            if record["status"] == "queued"
+        self.assertEqual(self.resolver.calls, ["0.159.10"])
+        self.assertEqual(len(self.state["tasks"]), 1)
+
+    def test_older_queued_task_is_superseded_when_new_version_appears(self) -> None:
+        task_id, record = task(status="queued")
+        self.state["tasks"][task_id] = record
+        self.schedule(["0.159.3", "0.159.4"])
+        self.assertEqual(record["status"], "superseded")
+        self.assertEqual(
+            [record["version"] for _, record in self.client.dispatched], ["0.159.4"]
+        )
+
+    def test_published_latest_does_not_trigger_older_versions(self) -> None:
+        task_id, record = task(status="queued")
+        self.state["tasks"][task_id] = record
+        self.schedule(
+            ["0.159.3", "0.159.4", "0.160.0"], published={"riscv-v0.160.0-r1"}
+        )
+        self.assertEqual(record["status"], "superseded")
+        self.assertEqual(self.client.dispatched, [])
+        self.assertEqual(self.resolver.calls, [])
+
+    def test_running_older_versions_are_reconciled_and_keep_their_slots(self) -> None:
+        first_id, first = task("0.159.3")
+        second_id, second = task("0.159.4")
+        self.state["tasks"].update({first_id: first, second_id: second})
+        versions = ["0.159.3", "0.159.4", "0.159.5"]
+        active = [
+            run(first_id, status="in_progress", conclusion=None),
+            run(second_id, run_id=2, status="in_progress", conclusion=None),
         ]
-        self.assertEqual(queued, ["0.160.0"])
+        self.schedule(versions, runs=active)
+        self.assertEqual(first["status"], "running")
+        self.assertEqual(second["status"], "running")
+        self.assertEqual(self.client.dispatched, [])
+
+        active[0].update(status="completed", conclusion="failure", updated_at=LATER)
+        self.schedule(versions, runs=active, now=LATER)
+        self.assertEqual(first["status"], "failed")
+        self.assertEqual(second["status"], "running")
+        self.assertEqual(
+            [record["version"] for _, record in self.client.dispatched], ["0.159.5"]
+        )
 
     def test_active_candidate_prevents_duplicate_even_when_source_changes(self) -> None:
         task_id, record = task()
@@ -304,6 +341,39 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(record["status"], "dispatching")
         self.assertEqual(len(self.client.dispatched), 1)
 
+    def test_explicit_older_retry_waits_for_capacity_and_dispatches_later(self) -> None:
+        task_id, record = task(status="failed")
+        previous_run = run(task_id, conclusion="failure")
+        self.state["tasks"][task_id] = record
+        legacy = run("old", run_id=2, status="in_progress", conclusion=None)
+        legacy["display_title"] = "Compatibility check"
+        versions = ["0.159.3", "0.159.4"]
+        published = {"riscv-v0.159.4-r1"}
+        self.schedule(
+            versions, [previous_run, legacy], published, now=LATER, retry="0.159.3"
+        )
+        self.assertEqual(record["status"], "queued")
+        self.assertEqual(self.client.dispatched, [])
+
+        legacy.update(status="completed", conclusion="success")
+        self.schedule(versions, [previous_run, legacy], published, now=LATER)
+        self.assertEqual(record["status"], "dispatching")
+        self.assertEqual(
+            [identity for identity, _ in self.client.dispatched], [task_id]
+        )
+
+    def test_explicit_retry_can_dispatch_a_superseded_task(self) -> None:
+        task_id, record = task(status="queued")
+        self.state["tasks"][task_id] = record
+        versions = ["0.159.3", "0.159.4"]
+        published = {"riscv-v0.159.4-r1"}
+        self.schedule(versions, published=published)
+        self.assertEqual(record["status"], "superseded")
+        self.schedule(versions, published=published, retry="0.159.3")
+        self.assertEqual(
+            [identity for identity, _ in self.client.dispatched], [task_id]
+        )
+
     def test_failed_old_version_does_not_block_next_version(self) -> None:
         task_id, record = task(status="failed")
         self.state["tasks"][task_id] = record
@@ -312,21 +382,21 @@ class SchedulingTests(unittest.TestCase):
             [record["version"] for _, record in self.client.dispatched], ["0.159.4"]
         )
 
-    def test_resolution_failure_is_recorded_without_blocking_next_version(self) -> None:
+    def test_latest_resolution_failure_does_not_trigger_older_versions(self) -> None:
         class PartiallyUnavailableResolver(FakeResolver):
             def __call__(self, version: str) -> dict:
-                if version == "0.159.3":
+                if version == "0.159.4":
                     raise watch.ReleaseError("upstream toolchain is unavailable")
                 return super().__call__(version)
 
         self.resolver = PartiallyUnavailableResolver()
         self.schedule(["0.159.3", "0.159.4"])
-        records = {record["version"]: record for record in self.state["tasks"].values()}
-        self.assertEqual(records["0.159.3"]["status"], "failed")
-        self.assertIn("unavailable", records["0.159.3"]["reason"])
-        self.assertEqual(
-            [record["version"] for _, record in self.client.dispatched], ["0.159.4"]
-        )
+        (record,) = self.state["tasks"].values()
+        self.assertEqual(record["version"], "0.159.4")
+        self.assertEqual(record["status"], "failed")
+        self.assertIn("unavailable", record["reason"])
+        self.assertEqual(self.client.dispatched, [])
+        self.assertEqual(self.resolver.calls, [])
 
     def test_queued_old_source_is_superseded_before_dispatch(self) -> None:
         task_id, record = task(status="queued")

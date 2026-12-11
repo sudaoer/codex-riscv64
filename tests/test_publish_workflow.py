@@ -31,7 +31,7 @@ class PublishWorkflowTests(unittest.TestCase):
             "scripts/workflow_handoff.py wait-candidate",
             "validate-run",
             "gh attestation verify",
-            "--k3-report k3-report.json",
+            "--report qemu-report.json",
             "name: Stage exact promotion payload",
         )
         positions = [self.preflight.index(check) for check in ordered_checks]
@@ -50,7 +50,7 @@ class PublishWorkflowTests(unittest.TestCase):
         self.assertIn("name: ${{ needs.preflight.outputs.promotion_artifact }}", self.publish)
         self.assertNotIn("github.run_attempt", self.publish)
         self.assertIn("--release-lock promotion/candidate/release-lock.json", self.publish)
-        self.assertIn("--k3-report promotion/k3-report.json", self.publish)
+        self.assertIn("--report promotion/qemu-report.json", self.publish)
 
     def test_workflow_promotes_the_verified_payload_with_the_shared_publisher(self) -> None:
         publisher = self.publish.index("python3 scripts/publish_release.py")

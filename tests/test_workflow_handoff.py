@@ -281,7 +281,7 @@ class WorkflowHandoffTests(unittest.TestCase):
         )
 
         for report in (
-            {"validation_target": "native-k3", "candidate_run_id": "42"},
+            {"validation_target": "unexpected", "candidate_run_id": "42"},
             {"validation_target": "qemu-system-riscv64", "candidate_run_id": "41"},
         ):
             def wrong_download(args: list[str], **kwargs: object) -> SimpleNamespace:
@@ -310,7 +310,7 @@ class WorkflowHandoffTests(unittest.TestCase):
                 )
 
     def test_manual_report_requires_exactly_one_source_and_human_permission(self) -> None:
-        raw = b'{"validation_target":"native-k3"}'
+        raw = b'{"validation_target":"qemu-system-riscv64","candidate_run_id":"42"}'
         encoded = base64.b64encode(raw).decode()
         permission = {"permission": "write", "user": {"type": "User"}}
         env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_ACTOR": "alice"}
@@ -348,7 +348,8 @@ class WorkflowHandoffTests(unittest.TestCase):
 
     def test_manual_permission_without_type_uses_user_endpoint(self) -> None:
         opener = Opener([{"permission": "maintain", "user": {}}, {"type": "User"}])
-        encoded = base64.b64encode(b"{}").decode()
+        raw = b'{"validation_target":"qemu-system-riscv64","candidate_run_id":"42"}'
+        encoded = base64.b64encode(raw).decode()
         with tempfile.TemporaryDirectory() as directory:
             handoff.prepare_report(
                 "42", "", "", encoded, Path(directory) / "out.json",

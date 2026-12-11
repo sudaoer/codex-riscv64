@@ -18,7 +18,6 @@ from release import write_build_info  # noqa: E402
 
 from release_lib import (  # noqa: E402
     Manifest,
-    REQUIRED_K3_TESTS,
     REQUIRED_VALIDATION_TESTS,
     ReleaseError,
     Toolchain,
@@ -450,7 +449,7 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(self.candidate["build_origin"], "local")
         self.assertNotIn("candidate_run_id", self.candidate)
         self.assertNotIn("candidate_workflow_head_sha", self.candidate)
-        report_path = self.targeted_report()
+        report_path = self.passing_report()
         report = json.loads(report_path.read_text())
         del report["candidate_run_id"]
         report.update(build_origin="local", candidate_id="a" * 32)
@@ -489,11 +488,11 @@ class CandidateTests(unittest.TestCase):
     def test_actions_candidate_cannot_use_local_preflight(self) -> None:
         with self.assertRaisesRegex(ReleaseError, "origin must be local"):
             preflight_publish(
-                self.manifest, self.candidate_dir, self.targeted_report(), now=self.now
+                self.manifest, self.candidate_dir, self.passing_report(), now=self.now
             )
 
     def passing_report(self) -> Path:
-        path = self.root / "k3-report.json"
+        path = self.root / "qemu-report.json"
         write_json(
             path,
             {
@@ -501,33 +500,26 @@ class CandidateTests(unittest.TestCase):
                 "candidate_run_id": "12345",
                 "candidate_head_sha": "2" * 40,
                 "release_tag": self.manifest.release_tag,
+                "validation_target": "qemu-system-riscv64",
+                "host": {"system": "Linux", "machine": "riscv64", "uid": 1000},
+                "qemu": {
+                    "accelerator": "tcg",
+                    "machine": "virt",
+                    "version": "QEMU emulator version 10.1.0",
+                    "image_url": "https://cloud-images.example.test/riscv64.img",
+                    "image_sha256": "a" * 64,
+                },
                 "overall": "pass",
-                "tests": {name: "pass" for name in REQUIRED_K3_TESTS},
+                "tests": {name: "pass" for name in REQUIRED_VALIDATION_TESTS},
                 "assets": self.candidate["assets"],
                 "finished_at": self.now.isoformat(),
             },
         )
         return path
 
-    def targeted_report(self, target: str = "qemu-system-riscv64") -> Path:
-        path = self.passing_report()
-        report = json.loads(path.read_text())
-        report["validation_target"] = target
-        report["host"] = {"system": "Linux", "machine": "riscv64", "uid": 1000}
-        if target == "qemu-system-riscv64":
-            report["qemu"] = {
-                "accelerator": "tcg",
-                "machine": "virt",
-                "version": "QEMU emulator version 10.1.0",
-                "image_url": "https://cloud-images.example.test/riscv64.img",
-                "image_sha256": "a" * 64,
-            }
-        write_json(path, report)
-        return path
-
-    def test_candidate_and_k3_preflight_pass(self) -> None:
+    def test_candidate_and_qemu_report_preflight_pass(self) -> None:
         validate_candidate(self.manifest, self.candidate_dir)
-        candidate, _ = preflight_publish(
+        candidate, report = preflight_publish(
             self.manifest,
             self.candidate_dir,
             self.passing_report(),
@@ -535,20 +527,10 @@ class CandidateTests(unittest.TestCase):
             now=self.now + dt.timedelta(hours=1),
         )
         self.assertEqual(candidate["release_tag"], self.manifest.release_tag)
-
-    def test_qemu_validation_report_passes(self) -> None:
-        candidate, report = preflight_publish(
-            self.manifest,
-            self.candidate_dir,
-            self.targeted_report(),
-            expected_run_id="12345",
-            now=self.now,
-        )
-        self.assertEqual(candidate["release_tag"], self.manifest.release_tag)
         self.assertEqual(report["validation_target"], "qemu-system-riscv64")
 
-    def test_explicit_native_validation_requires_riscv64_linux_host(self) -> None:
-        report_path = self.targeted_report("native-k3")
+    def test_validation_requires_riscv64_linux_guest(self) -> None:
+        report_path = self.passing_report()
         report = json.loads(report_path.read_text())
         report["host"]["machine"] = "x86_64"
         write_json(report_path, report)
@@ -561,12 +543,12 @@ class CandidateTests(unittest.TestCase):
                 now=self.now,
             )
 
-    def test_unknown_validation_target_fails(self) -> None:
-        report_path = self.targeted_report()
+    def test_incorrect_or_missing_validation_target_fails(self) -> None:
+        report_path = self.passing_report()
         report = json.loads(report_path.read_text())
-        report["validation_target"] = "bare-metal"
+        report["validation_target"] = "unexpected"
         write_json(report_path, report)
-        with self.assertRaisesRegex(ReleaseError, "unknown validation target"):
+        with self.assertRaisesRegex(ReleaseError, "qemu-system-riscv64"):
             preflight_publish(
                 self.manifest,
                 self.candidate_dir,
@@ -575,9 +557,9 @@ class CandidateTests(unittest.TestCase):
                 now=self.now,
             )
 
-        report["validation_target"] = None
+        del report["validation_target"]
         write_json(report_path, report)
-        with self.assertRaisesRegex(ReleaseError, "unknown validation target"):
+        with self.assertRaisesRegex(ReleaseError, "qemu-system-riscv64"):
             preflight_publish(
                 self.manifest,
                 self.candidate_dir,
@@ -587,7 +569,7 @@ class CandidateTests(unittest.TestCase):
             )
 
     def test_qemu_validation_requires_nonzero_uid_and_image_digest(self) -> None:
-        report_path = self.targeted_report()
+        report_path = self.passing_report()
         report = json.loads(report_path.read_text())
         report["host"]["uid"] = -1
         write_json(report_path, report)
@@ -609,9 +591,6 @@ class CandidateTests(unittest.TestCase):
                 report,
                 now=self.now,
             )
-
-    def test_required_validation_tests_alias_is_stable(self) -> None:
-        self.assertIs(REQUIRED_K3_TESTS, REQUIRED_VALIDATION_TESTS)
 
     def test_candidate_byte_tampering_fails(self) -> None:
         primary = self.candidate_dir / required_payload_names(self.manifest)[0]
@@ -649,7 +628,7 @@ class CandidateTests(unittest.TestCase):
                 created_at=self.now,
             )
 
-    def test_stale_k3_report_fails(self) -> None:
+    def test_stale_validation_report_fails(self) -> None:
         with self.assertRaisesRegex(ReleaseError, "too old"):
             preflight_publish(
                 self.manifest,
@@ -659,7 +638,7 @@ class CandidateTests(unittest.TestCase):
                 now=self.now + dt.timedelta(days=8),
             )
 
-    def test_missing_k3_test_fails(self) -> None:
+    def test_missing_validation_test_fails(self) -> None:
         report_path = self.passing_report()
         report = json.loads(report_path.read_text())
         report["tests"]["code-mode-stdio"] = "fail"
@@ -712,7 +691,7 @@ class ReleaseStateTests(unittest.TestCase):
             for path in self.candidate_dir.iterdir()
             if path.is_file()
         }
-        self.asset_bytes["k3-report.json"] = (
+        self.asset_bytes["qemu-report.json"] = (
             b'{"schema_version": 1, "overall": "pass"}\n'
         )
 
@@ -805,11 +784,11 @@ class ReleaseStateTests(unittest.TestCase):
     def test_api_asset_digest_mismatch_fails(self) -> None:
         release = self.fake_release()
         asset = next(
-            asset for asset in release["assets"] if asset["name"] == "k3-report.json"
+            asset for asset in release["assets"] if asset["name"] == "qemu-report.json"
         )
         asset["digest"] = f"sha256:{'0' * 64}"
         with self.assertRaisesRegex(
-            ReleaseError, "release asset digest mismatch: k3-report.json"
+            ReleaseError, "release asset digest mismatch: qemu-report.json"
         ):
             self.run_check(release)
 
