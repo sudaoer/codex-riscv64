@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
+# shellcheck source-path=SCRIPTDIR
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: build_candidate.sh --source-dir DIR --v8-dir DIR --candidate-dir DIR --source-info FILE --release-lock FILE [--local-candidate-id ID]
+用法
+  build_candidate.sh --source-dir DIR --v8-dir DIR --candidate-dir DIR \
+    --source-info FILE --release-lock FILE [--local-candidate-id ID] [--prebuilt-dir DIR]
 
-Builds and seals the stable riscv64gc-unknown-linux-musl release candidate.
-The V8 release pair must already be downloaded and attestation-verified. The
-upstream musl setup step must already have exported its GITHUB_ENV values.
+构建并封装 riscv64gc-unknown-linux-musl 稳定候选版本。V8 工件须已完成下载和验证。
+传入 --prebuilt-dir 时使用其中的二进制和 Cargo 元数据。直接编译时须先初始化 musl 工具链。
 EOF
 }
 
@@ -17,6 +19,7 @@ candidate_dir=""
 source_info=""
 release_lock=""
 local_candidate_id=""
+prebuilt_dir=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --source-dir)
@@ -43,6 +46,10 @@ while [[ $# -gt 0 ]]; do
       local_candidate_id="${2:?--local-candidate-id 需要值}"
       shift 2
       ;;
+    --prebuilt-dir)
+      prebuilt_dir="${2:?--prebuilt-dir 需要值}"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -60,8 +67,10 @@ if [[ -z "$source_dir" || -z "$v8_dir" || -z "$candidate_dir" || -z "$source_inf
   exit 2
 fi
 : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
-: "${CARGO_HOME:?CARGO_HOME is required}"
-: "${STRIP:?STRIP is required; run install-musl-build-tools.sh first}"
+if [[ -z "$prebuilt_dir" ]]; then
+  : "${CARGO_HOME:?CARGO_HOME is required}"
+  : "${STRIP:?需要先由 install-musl-build-tools.sh 设置 STRIP}"
+fi
 v8_validation_args=()
 build_info_args=()
 if [[ -n "$local_candidate_id" ]]; then
@@ -80,7 +89,10 @@ else
   namespace_seed="$GITHUB_RUN_ID:$GITHUB_SHA"
 fi
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=compile_candidate.sh
+source "$script_dir/compile_candidate.sh"
+repo_root="$(cd -- "${CODEX_RELEASE_REPO_ROOT:-$script_dir/..}" && pwd)"
 source_dir="$(cd "$source_dir" && pwd)"
 export CODEX_REPO_ROOT="$source_dir"
 v8_dir="$(cd "$v8_dir" && pwd)"
@@ -92,8 +104,19 @@ if [[ -n "$(find "$candidate_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]]; the
   echo "Candidate directory must be empty: $candidate_dir" >&2
   exit 1
 fi
-target="riscv64gc-unknown-linux-musl"
-release_dir="$source_dir/codex-rs/target/$target/release"
+target="$candidate_target"
+if [[ -n "$prebuilt_dir" ]]; then
+  prebuilt_dir="$(cd -- "$prebuilt_dir" && pwd)"
+  for path in bwrap codex codex-code-mode-host codex-exec-server \
+    codex-responses-api-proxy codex-app-server rg \
+    codex-cargo-metadata.json ripgrep-cargo-metadata.json; do
+    if [[ ! -f "$prebuilt_dir/$path" || ! -s "$prebuilt_dir/$path" ]]; then
+      echo "缺少预编译文件 $prebuilt_dir/$path" >&2
+      exit 1
+    fi
+  done
+fi
+
 v8_archive="$candidate_dir/librusty_v8_ptrcomp_sandbox_release_${target}.a.gz"
 v8_binding="$candidate_dir/src_binding_ptrcomp_sandbox_release_${target}.rs"
 v8_checksums="$candidate_dir/rusty_v8_ptrcomp_sandbox_release_${target}.sha256"
@@ -104,33 +127,26 @@ python3 "$repo_root/scripts/release.py" --release-lock "$release_lock" validate-
 cp "$v8_dir/$(basename "$v8_archive")" "$v8_archive"
 cp "$v8_dir/$(basename "$v8_binding")" "$v8_binding"
 cp "$v8_dir/$(basename "$v8_checksums")" "$v8_checksums"
-export RUSTY_V8_ARCHIVE="$v8_archive"
-export RUSTY_V8_SRC_BINDING_PATH="$v8_binding"
-export AWS_LC_SYS_NO_JITTER_ENTROPY=1
 
 cd "$source_dir/codex-rs"
-cargo build --locked --target "$target" --release --bin bwrap
-"$STRIP" --strip-debug --strip-unneeded "$release_dir/bwrap"
-export CODEX_BWRAP_SHA256
-CODEX_BWRAP_SHA256="$(sha256sum "$release_dir/bwrap" | awk '{print $1}')"
-cargo build --locked --target "$target" --release \
-  --bin codex \
-  --bin codex-code-mode-host \
-  --bin codex-exec-server \
-  --bin codex-responses-api-proxy \
-  --bin codex-app-server
-for binary in codex codex-code-mode-host codex-exec-server codex-responses-api-proxy codex-app-server; do
-  "$STRIP" --strip-debug --strip-unneeded "$release_dir/$binary"
-done
+if [[ -n "$prebuilt_dir" ]]; then
+  release_dir="$prebuilt_dir"
+  rg_binary="$prebuilt_dir/rg"
+  metadata_dir="$prebuilt_dir"
+else
+  set_candidate_v8_env "$candidate_dir"
+  export AWS_LC_SYS_NO_JITTER_ENTROPY=1
+  release_dir="$source_dir/codex-rs/target/$target/release"
+  build_candidate_binaries "$release_dir" bwrap
+  set_candidate_bwrap_digest "$release_dir/bwrap"
+  build_candidate_binaries "$release_dir" \
+    codex codex-code-mode-host codex-exec-server codex-responses-api-proxy codex-app-server
 
-rg_root="$RUNNER_TEMP/ripgrep-$target"
-cargo install ripgrep \
-  --version 15.2.0 \
-  --locked \
-  --features pcre2 \
-  --target "$target" \
-  --root "$rg_root"
-"$STRIP" --strip-debug --strip-unneeded "$rg_root/bin/rg"
+  rg_root="$RUNNER_TEMP/ripgrep-$target"
+  install_candidate_ripgrep "$rg_root"
+  rg_binary="$rg_root/bin/rg"
+  metadata_dir="$RUNNER_TEMP"
+fi
 
 for bundle in primary app-server; do
   GITHUB_WORKSPACE="$source_dir" RUNNER_TEMP="$RUNNER_TEMP" \
@@ -139,7 +155,7 @@ for bundle in primary app-server; do
       --bundle "$bundle" \
       --entrypoint-dir "$release_dir" \
       --archive-dir "$candidate_dir" \
-      --rg-bin "$rg_root/bin/rg"
+      --rg-bin "$rg_binary"
 done
 tar -C "$release_dir" -czf \
   "$candidate_dir/codex-responses-api-proxy-${target}.tar.gz" \
@@ -149,32 +165,17 @@ cp "$repo_root/scripts/install.sh" "$candidate_dir/install.sh"
 cp "$repo_root/LICENSE" "$candidate_dir/LICENSE"
 cp "$repo_root/NOTICE" "$candidate_dir/NOTICE"
 cp "$release_lock" "$candidate_dir/release-lock.json"
-cargo metadata \
-  --locked \
-  --format-version 1 \
-  --filter-platform "$target" \
-  >"$RUNNER_TEMP/codex-cargo-metadata.json"
-mapfile -t ripgrep_manifests < <(
-  find "$CARGO_HOME/registry/src" \
-    -type f \
-    -path '*/ripgrep-15.2.0/Cargo.toml' \
-    -print
-)
-if [[ "${#ripgrep_manifests[@]}" -ne 1 ]]; then
-  echo "Expected one cached ripgrep 15.2.0 manifest, got ${#ripgrep_manifests[@]}" >&2
-  printf '  %s\n' "${ripgrep_manifests[@]}" >&2
-  exit 1
+if [[ -z "$prebuilt_dir" ]]; then
+  cargo metadata \
+    --locked \
+    --format-version 1 \
+    --filter-platform "$target" \
+    >"$metadata_dir/codex-cargo-metadata.json"
+  write_ripgrep_metadata "$metadata_dir/ripgrep-cargo-metadata.json"
 fi
-cargo metadata \
-  --locked \
-  --format-version 1 \
-  --filter-platform "$target" \
-  --features pcre2 \
-  --manifest-path "${ripgrep_manifests[0]}" \
-  >"$RUNNER_TEMP/ripgrep-cargo-metadata.json"
 python3 "$repo_root/scripts/release.py" --release-lock "$release_lock" sbom \
-  --cargo-metadata "$RUNNER_TEMP/codex-cargo-metadata.json" \
-  --cargo-metadata "$RUNNER_TEMP/ripgrep-cargo-metadata.json" \
+  --cargo-metadata "$metadata_dir/codex-cargo-metadata.json" \
+  --cargo-metadata "$metadata_dir/ripgrep-cargo-metadata.json" \
   --namespace-seed "$namespace_seed" \
   --output "$candidate_dir/sbom.spdx.json"
 python3 "$repo_root/scripts/release.py" --release-lock "$release_lock" build-info \

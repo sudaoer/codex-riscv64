@@ -256,6 +256,7 @@ jobs:
             --v8-dir "${RUNNER_TEMP}/v8" >/dev/null
 
       - name: Generate V8 build provenance attestation
+        if: steps.cache.outputs.hit == 'false'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: ${{ runner.temp }}/v8/*
