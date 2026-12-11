@@ -27,13 +27,37 @@ class QemuWorkflowTests(unittest.TestCase):
             CANDIDATE,
         )
         handoff = CANDIDATE[CANDIDATE.index("  continue-chain:\n") :]
-        self.assertIn("needs.build.result == 'success'", handoff)
-        self.assertIn("needs.build.outputs.build_required == 'true'", handoff)
+        self.assertIn("needs: package", handoff)
+        self.assertIn("needs.package.result == 'success'", handoff)
         self.assertIn("github.ref == 'refs/heads/main'", handoff)
         self.assertIn("actions: write", handoff)
         self.assertIn("timeout-minutes: 5", handoff)
         self.assertIn("gh workflow run qemu-validate.yml", handoff)
         self.assertIn('-f candidate_run_id="$GITHUB_RUN_ID"', handoff)
+
+    def test_candidate_packages_after_all_parallel_builds_succeed(self) -> None:
+        prepare, jobs = CANDIDATE.split("\n  compile:\n", 1)
+        compile_job, jobs = jobs.split("\n  package:\n", 1)
+        package = jobs.split("\n  continue-chain:\n", 1)[0]
+
+        self.assertIn("needs: prepare", compile_job)
+        self.assertIn("if: needs.prepare.outputs.build_required == 'true'", compile_job)
+        self.assertIn("part: [cli, app-server, ripgrep]", compile_job)
+        self.assertIn("fail-fast: false", compile_job)
+        self.assertIn("measure_build_memory.sh", compile_job)
+        self.assertIn('"${RUNNER_TEMP}/candidate-inputs/bwrap"', compile_job)
+        self.assertIn("name: codex-riscv64-binaries-${{ matrix.part }}", compile_job)
+        self.assertIn("overwrite: true", prepare)
+        self.assertIn("overwrite: true", compile_job)
+
+        self.assertIn("needs: [prepare, compile]", package)
+        self.assertIn("pattern: codex-riscv64-binaries-*", package)
+        self.assertIn('--prebuilt-dir "${RUNNER_TEMP}/candidate-inputs"', package)
+        self.assertLess(
+            package.index("actions/attest@"),
+            package.index("name: codex-riscv64-candidate"),
+        )
+        self.assertNotIn("overwrite: true", package)
 
     def test_qemu_validation_is_explicitly_dispatched_and_publishes_after_success(self) -> None:
         self.assertIn("workflow_dispatch:", QEMU)

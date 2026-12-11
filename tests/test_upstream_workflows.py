@@ -138,14 +138,37 @@ class UpstreamWorkflowTests(unittest.TestCase):
             workflow = (WORKFLOWS / filename).read_text()
             self.assertIn(f"group: {group}\n  queue: max\n  cancel-in-progress: false", workflow)
 
+    def test_v8_attests_only_new_builds_and_verifies_before_handoff(self) -> None:
+        workflow = (WORKFLOWS / "v8-build.yml").read_text()
+        attestation = workflow.split("- name: Generate V8 build provenance attestation\n", 1)[1]
+        attestation = attestation.split("\n      - name:", 1)[0]
+        self.assertIn("if: steps.cache.outputs.hit == 'false'", attestation)
+        self.assertIn("uses: actions/attest@", attestation)
+
+        verification = workflow.split("- name: Verify V8 attestations\n", 1)[1]
+        verification = verification.split("\n      - name: Seal Candidate handoff\n", 1)[0]
+        self.assertNotIn("        if:", verification)
+        self.assertIn("gh attestation verify", verification)
+
     def test_build_source_and_attestation_workflow_revisions_are_preserved(self) -> None:
-        for filename in ("v8-build.yml", "candidate-build.yml"):
+        for filename, source in (
+            ("v8-build.yml", "steps.source.outputs.sha"),
+            ("candidate-build.yml", "needs.prepare.outputs.source_sha"),
+        ):
             with self.subTest(filename=filename):
                 workflow = (WORKFLOWS / filename).read_text()
-                self.assertIn("DOWNSTREAM_SOURCE_SHA: ${{ steps.source.outputs.sha }}", workflow)
-                self.assertNotIn("GITHUB_SHA: ${{ steps.source.outputs.sha }}", workflow)
+                source_expression = "${{ " + source + " }}"
+                self.assertIn(f"DOWNSTREAM_SOURCE_SHA: {source_expression}", workflow)
+                self.assertNotIn(f"GITHUB_SHA: {source_expression}", workflow)
                 self.assertIn('builder.get("workflow_head_sha", builder["head_sha"])', workflow)
                 self.assertIn('--source-digest "$builder_sha"', workflow)
+
+        candidate = (WORKFLOWS / "candidate-build.yml").read_text()
+        self.assertIn("source_sha: ${{ steps.source.outputs.sha }}", candidate)
+        self.assertIn("ref: ${{ github.workflow_sha }}", candidate)
+        self.assertIn("ref: ${{ needs.prepare.outputs.source_sha }}", candidate)
+        self.assertIn("CODEX_RELEASE_REPO_ROOT: ${{ github.workspace }}", candidate)
+
         qemu = (WORKFLOWS / "qemu-validate.yml").read_text()
         self.assertIn("--candidate-policy", qemu)
 

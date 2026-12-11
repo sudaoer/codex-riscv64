@@ -159,38 +159,16 @@ class ManifestTests(unittest.TestCase):
 
     def test_candidate_fast_path_precedes_expensive_steps(self) -> None:
         candidate = (ROOT / ".github/workflows/candidate-build.yml").read_text()
-        release_state = candidate.index("release-state")
-        for step_name in (
-            "Reconstruct exact patched source",
-            "Download and verify immutable V8 release",
-            "Set up exact upstream Rust",
-            "Set up Zig",
-        ):
-            self.assertLess(release_state, candidate.index(step_name))
-
-        expensive_steps = (
-            "Reconstruct exact patched source",
-            "Resolve immutable V8 identity",
-            "Download and verify immutable V8 release",
-            "Set up exact upstream Rust",
-            "Use a hermetic Cargo home",
-            "Check target Cargo lockfile",
-            "Set up Zig",
-            "Install packaging prerequisites",
-            "Install upstream musl build tools",
-            "Build and seal candidate",
-            "Generate build provenance attestation",
-            "Upload immutable candidate",
-        )
-        for step_name in expensive_steps:
-            start = candidate.index(f"- name: {step_name}\n")
-            end = candidate.find("\n      - name:", start)
-            if end == -1:
-                end = len(candidate)
-            block = candidate[start:end]
-            self.assertIn(
-                "if: steps.decide.outputs.build_required == 'true'", block
-            )
+        prepare = candidate.split("\n  compile:\n", 1)[0]
+        start = prepare.index("      - name: Reconstruct exact patched source\n")
+        decision = prepare[:start]
+        build_input_steps = prepare[start:].split("      - name: ")[1:]
+        self.assertLess(decision.index("release-state"), decision.index("decide-build"))
+        self.assertIn("compile_candidate.sh bwrap", prepare[start:])
+        self.assertIn("name: codex-riscv64-build-inputs", prepare[start:])
+        for step in build_input_steps:
+            with self.subTest(step=step.splitlines()[0]):
+                self.assertIn("if: steps.decide.outputs.build_required == 'true'", step)
 
         self.assertIn("force_rebuild:\n", candidate)
         self.assertIn("type: boolean", candidate)

@@ -24,12 +24,15 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_BUILD_JOBS: '2'
+
 concurrency:
   group: candidate-${{ inputs.v8_run_id || github.event.workflow_run.id || github.sha }}
   cancel-in-progress: false
 
 jobs:
-  build:
+  prepare:
     if: >-
       (github.event_name == 'workflow_dispatch' &&
        github.ref == 'refs/heads/main') ||
@@ -37,14 +40,16 @@ jobs:
        github.event.workflow_run.actor.login != 'github-actions[bot]' &&
        github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    timeout-minutes: 60
     outputs:
       build_required: ${{ steps.decide.outputs.build_required }}
+      source_sha: ${{ steps.source.outputs.sha }}
+      rust: ${{ steps.policy.outputs.rust }}
+      zig: ${{ steps.policy.outputs.zig }}
+      target: ${{ steps.policy.outputs.target }}
     permissions:
       actions: read
       contents: read
-      id-token: write
-      attestations: write
       artifact-metadata: write
     steps:
       - name: Validate chained V8 run
@@ -304,13 +309,13 @@ jobs:
         env:
           RUST_VERSION: ${{ steps.policy.outputs.rust }}
           TARGET: ${{ steps.policy.outputs.target }}
-        run: |
+        run: &setup-rust |
           rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
           rustup default "$RUST_VERSION"
 
       - name: Use a hermetic Cargo home
         if: steps.decide.outputs.build_required == 'true'
-        run: |
+        run: &setup-cargo |
           cargo_home="${RUNNER_TEMP}/cargo-home"
           mkdir -p "$cargo_home/bin"
           : >"$cargo_home/config.toml"
@@ -321,11 +326,12 @@ jobs:
         if: steps.decide.outputs.build_required == 'true'
         working-directory: ${{ runner.temp }}/source/codex-rs
         run: |
+          mkdir -p "${RUNNER_TEMP}/candidate-inputs"
           cargo metadata \
             --locked \
             --format-version 1 \
             --filter-platform "${{ steps.policy.outputs.target }}" \
-            >/dev/null
+            >"${RUNNER_TEMP}/candidate-inputs/codex-cargo-metadata.json"
 
       - name: Set up Zig
         if: steps.decide.outputs.build_required == 'true'
@@ -336,36 +342,191 @@ jobs:
 
       - name: Install packaging prerequisites
         if: steps.decide.outputs.build_required == 'true'
-        run: |
+        run: &install-prerequisites |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends binutils llvm pkg-config libcap-dev zstd
 
       - name: Install upstream musl build tools
         if: steps.decide.outputs.build_required == 'true'
         env:
-          TARGET: riscv64gc-unknown-linux-musl
-        run: bash "${RUNNER_TEMP}/source/.github/scripts/install-musl-build-tools.sh"
+          TARGET: ${{ steps.policy.outputs.target }}
+        run: &setup-musl bash "${RUNNER_TEMP}/source/.github/scripts/install-musl-build-tools.sh"
 
-      - name: Build and seal candidate
+      - name: 检出构建脚本
         if: steps.decide.outputs.build_required == 'true'
-        env:
-          DOWNSTREAM_SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+
+      - name: 编译共享 bwrap
+        if: steps.decide.outputs.build_required == 'true'
         run: |
-          bash scripts/build_candidate.sh \
+          bash workflow/scripts/measure_build_memory.sh \
+            bash workflow/scripts/compile_candidate.sh bwrap \
+            "${RUNNER_TEMP}/source" "${RUNNER_TEMP}/candidate-inputs"
+
+      - name: 归档已校验的构建输入
+        if: steps.decide.outputs.build_required == 'true'
+        run: |
+          git -c advice.detachedHead=false clone --no-local --no-tags --depth 1 \
+            "${RUNNER_TEMP}/source" "${RUNNER_TEMP}/handoff/source"
+          tar -czf "${RUNNER_TEMP}/candidate-inputs.tar.gz" \
+            -C "${RUNNER_TEMP}/handoff" source \
+            -C "${RUNNER_TEMP}" source-info.json v8 handoff/release-lock.json candidate-inputs
+
+      - name: 上传构建输入
+        if: steps.decide.outputs.build_required == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codex-riscv64-build-inputs
+          path: ${{ runner.temp }}/candidate-inputs.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
+
+  compile:
+    name: 编译 ${{ matrix.part }}
+    needs: prepare
+    if: needs.prepare.outputs.build_required == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      artifact-metadata: write
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [cli, app-server, ripgrep]
+    steps:
+      - &checkout-orchestration
+        name: 检出构建脚本
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+
+      - &download-build-inputs
+        name: 下载构建输入
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: codex-riscv64-build-inputs
+          path: ${{ runner.temp }}
+
+      - &extract-build-inputs
+        name: 解压构建输入
+        run: |
+          tar -C "${RUNNER_TEMP}" -xzf "${RUNNER_TEMP}/candidate-inputs.tar.gz"
+          rm "${RUNNER_TEMP}/candidate-inputs.tar.gz"
+
+      - &locked-rust
+        name: 安装锁定的 Rust 工具链
+        env:
+          RUST_VERSION: ${{ needs.prepare.outputs.rust }}
+          TARGET: ${{ needs.prepare.outputs.target }}
+        run: *setup-rust
+
+      - name: Use a hermetic Cargo home
+        run: *setup-cargo
+
+      - &locked-zig
+        name: 安装锁定的 Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ needs.prepare.outputs.zig }}
+          use-cache: false
+
+      - name: Install packaging prerequisites
+        run: *install-prerequisites
+
+      - name: Install upstream musl build tools
+        env:
+          TARGET: ${{ needs.prepare.outputs.target }}
+        run: *setup-musl
+
+      - name: 构建 ${{ matrix.part }} 发布二进制
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          args=("$PART" "${RUNNER_TEMP}/source" "${RUNNER_TEMP}/compiled")
+          if [[ "$PART" != ripgrep ]]; then
+            args+=("${RUNNER_TEMP}/candidate-inputs/bwrap" "${RUNNER_TEMP}/v8")
+          fi
+          bash workflow/scripts/measure_build_memory.sh \
+            bash workflow/scripts/compile_candidate.sh "${args[@]}"
+          tar -C "${RUNNER_TEMP}/compiled" -czf "${RUNNER_TEMP}/${PART}.tar.gz" .
+
+      - name: 上传编译产物
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codex-riscv64-binaries-${{ matrix.part }}
+          path: ${{ runner.temp }}/${{ matrix.part }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
+
+  package:
+    needs: [prepare, compile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Check out exact downstream inputs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
+
+      - *checkout-orchestration
+
+      - *download-build-inputs
+
+      - *extract-build-inputs
+
+      - name: 下载编译产物
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: codex-riscv64-binaries-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/parts
+
+      - name: 汇总编译产物
+        run: |
+          for part in cli app-server ripgrep; do
+            tar -C "${RUNNER_TEMP}/candidate-inputs" -xzf "${RUNNER_TEMP}/parts/${part}.tar.gz"
+          done
+
+      - *locked-rust
+
+      - *locked-zig
+
+      - name: 封装候选版本
+        env:
+          DOWNSTREAM_SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+          CODEX_RELEASE_REPO_ROOT: ${{ github.workspace }}
+        run: |
+          bash workflow/scripts/build_candidate.sh \
             --source-dir "${RUNNER_TEMP}/source" \
             --v8-dir "${RUNNER_TEMP}/v8" \
             --source-info "${RUNNER_TEMP}/source-info.json" \
             --release-lock "${RUNNER_TEMP}/handoff/release-lock.json" \
+            --prebuilt-dir "${RUNNER_TEMP}/candidate-inputs" \
             --candidate-dir "${GITHUB_WORKSPACE}/candidate"
 
       - name: Generate build provenance attestation
-        if: steps.decide.outputs.build_required == 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: candidate/*
 
       - name: Upload immutable candidate
-        if: steps.decide.outputs.build_required == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: codex-riscv64-candidate
@@ -375,10 +536,9 @@ jobs:
           compression-level: 0
 
   continue-chain:
-    needs: build
+    needs: package
     if: >-
-      needs.build.result == 'success' &&
-      needs.build.outputs.build_required == 'true' &&
+      needs.package.result == 'success' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
