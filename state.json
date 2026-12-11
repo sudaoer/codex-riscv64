@@ -1,5 +1,54 @@
 {
   "schema_version": 1,
   "started_at": "2026-12-04T09:48:58.690051+00:00",
-  "tasks": {}
+  "tasks": {
+    "56551409e573b7cde2115fc12554766e549136cc5434f91032a4649ec691e1c0": {
+      "created_at": "2026-12-11T04:22:08.978089+00:00",
+      "release_lock": {
+        "policy_sha256": "bde4eef6a708b29b0335fe15378aab45ebce13440051d4dbac91c35d440225c6",
+        "schema_version": 1,
+        "toolchain": {
+          "rust": "1.99.1",
+          "rusty_v8": "152.2.0",
+          "zig": "0.14.0"
+        },
+        "upstream": {
+          "commit_sha": "bc9a4ef2a0554de1e1f8f31733098cf4879efcab",
+          "repository": "openai/codex",
+          "tag": "rust-v0.177.0",
+          "tag_object_sha": "c0959dda254ce5233c45c90944f632e8fa5e219d",
+          "version": "0.177.0"
+        }
+      },
+      "release_tag": "riscv-v0.177.0-r1",
+      "runs": {},
+      "source_sha": "5717b9ec4b758aea6bdd886b3e949b4355f6b2a3",
+      "status": "queued",
+      "version": "0.177.0"
+    },
+    "b169dade14b2a1709566f4b38bbe59c54f533056c21ddc765d783f062645dad9": {
+      "created_at": "2026-12-11T04:22:08.978089+00:00",
+      "release_lock": {
+        "policy_sha256": "bde4eef6a708b29b0335fe15378aab45ebce13440051d4dbac91c35d440225c6",
+        "schema_version": 1,
+        "toolchain": {
+          "rust": "1.99.1",
+          "rusty_v8": "152.2.0",
+          "zig": "0.14.0"
+        },
+        "upstream": {
+          "commit_sha": "131c5624e2f3e6f26b062c41594b1a53d8eb1981",
+          "repository": "openai/codex",
+          "tag": "rust-v0.176.0",
+          "tag_object_sha": "b3d6c46c8d4490dcbcdec74356ac255f86cb25fb",
+          "version": "0.176.0"
+        }
+      },
+      "release_tag": "riscv-v0.176.0-r1",
+      "runs": {},
+      "source_sha": "5717b9ec4b758aea6bdd886b3e949b4355f6b2a3",
+      "status": "queued",
+      "version": "0.176.0"
+    }
+  }
 }
