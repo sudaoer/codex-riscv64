@@ -20,8 +20,8 @@ on:
         description: Exact attempt of the QEMU validation run
         required: false
         type: string
-      k3_report_b64:
-        description: Maintainer-only local report; mutually exclusive with the QEMU run inputs
+      qemu_report_b64:
+        description: 维护者本地生成的 QEMU 验证报告，与验证工作流输入互斥
         required: false
         type: string
 
@@ -62,14 +62,14 @@ jobs:
           CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
           VALIDATION_RUN_ID: ${{ inputs.validation_run_id }}
           VALIDATION_RUN_ATTEMPT: ${{ inputs.validation_run_attempt }}
-          K3_REPORT_B64: ${{ inputs.k3_report_b64 }}
+          QEMU_REPORT_B64: ${{ inputs.qemu_report_b64 }}
         run: |
           python3 scripts/workflow_handoff.py prepare-report \
             --candidate-run-id "$CANDIDATE_RUN_ID" \
             --validation-run-id "$VALIDATION_RUN_ID" \
             --validation-run-attempt "$VALIDATION_RUN_ATTEMPT" \
-            --report-b64 "$K3_REPORT_B64" \
-            --output k3-report.json
+            --report-b64 "$QEMU_REPORT_B64" \
+            --output qemu-report.json
 
       - name: Wait for the selected Candidate run
         env:
@@ -144,7 +144,7 @@ jobs:
             --release-lock candidate/release-lock.json \
             preflight \
             --candidate-dir candidate \
-            --k3-report k3-report.json \
+            --report qemu-report.json \
             --run-id "${{ inputs.candidate_run_id }}" >/dev/null
 
       - name: Name exact promotion payload
@@ -157,7 +157,7 @@ jobs:
           name: ${{ steps.payload.outputs.name }}
           path: |
             candidate/*
-            k3-report.json
+            qemu-report.json
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -202,5 +202,5 @@ jobs:
             --policy locked-source/release/policy.toml \
             --release-lock promotion/candidate/release-lock.json \
             --candidate-dir promotion/candidate \
-            --k3-report promotion/k3-report.json \
+            --report promotion/qemu-report.json \
             --run-id "$CANDIDATE_RUN_ID"

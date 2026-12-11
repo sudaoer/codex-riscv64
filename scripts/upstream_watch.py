@@ -25,6 +25,7 @@ STATE_BRANCH = "automation/upstream-state"
 MINIMUM_VERSION = (0, 159, 3)
 MAX_ACTIVE = 2
 GRACE_SECONDS = 600
+MANUAL_RETRY_REASON = "manual retry"
 WORKFLOWS = (
     "compat-check.yml",
     "v8-build.yml",
@@ -296,6 +297,8 @@ def reconcile(
     if task["release_tag"] in published:
         task.update(status="published", reason="formal release exists")
         return
+    if task["status"] in {"queued", "superseded"}:
+        return
     remembered = task.setdefault("runs", {})
     for run in runs:
         if task.get("dispatched_at"):
@@ -355,6 +358,11 @@ def schedule(
     retry_version: str = "",
 ) -> None:
     tasks = state["tasks"]
+    latest = max(versions, key=version_key, default=None)
+    selected_versions = [latest] if latest is not None else []
+    if retry_version in versions and retry_version != latest:
+        selected_versions.append(retry_version)
+
     grouped: dict[str, list[dict[str, Any]]] = {}
     for run in runs:
         title = run.get("display_title", "")
@@ -362,9 +370,16 @@ def schedule(
             grouped.setdefault(title.removeprefix("upstream:"), []).append(run)
     for task_id, task in tasks.items():
         reconcile(task, grouped.get(task_id, []), published, now)
-        if task["status"] == "queued" and task["source_sha"] != source_sha:
+        if task["status"] != "queued":
+            continue
+        if task["source_sha"] != source_sha:
             task.update(status="superseded", reason="downstream inputs changed")
-    for version in versions:
+        elif task["version"] not in selected_versions and not (
+            task["version"] in versions and task.get("reason") == MANUAL_RETRY_REASON
+        ):
+            task.update(status="superseded", reason="当前未安排此上游版本")
+    for version in selected_versions:
+        manual_retry = retry_version == version
         release_tag = f"riscv-v{version}-r{resolve.revision}"
         if release_tag in published:
             continue
@@ -385,13 +400,22 @@ def schedule(
         )
         if existing:
             task_id, task = existing
-            if retry_version == version and task["status"] == "failed":
-                if "release_lock" in task:
-                    task.update(status="queued", reason="manual retry", runs={})
-                    continue
-                del tasks[task_id]
-            else:
+            if task["status"] == "queued":
+                if manual_retry:
+                    task["reason"] = MANUAL_RETRY_REASON
                 continue
+            if task["status"] != "superseded" and not (
+                manual_retry and task["status"] == "failed"
+            ):
+                continue
+            if "release_lock" in task:
+                task.update(status="queued", runs={})
+                if manual_retry:
+                    task["reason"] = MANUAL_RETRY_REASON
+                else:
+                    task.pop("reason", None)
+                continue
+            del tasks[task_id]
         try:
             lock = resolve(version)
         except (ReleaseError, OSError, ValueError) as error:
@@ -419,6 +443,8 @@ def schedule(
             "created_at": now,
             "runs": {},
         }
+        if manual_retry:
+            tasks[task_id]["reason"] = MANUAL_RETRY_REASON
     client.save(state)
     legacy = [
         run
@@ -438,6 +464,7 @@ def schedule(
     queued = sorted(
         ((key, task) for key, task in tasks.items() if task["status"] == "queued"),
         key=lambda item: version_key(item[1]["version"]),
+        reverse=True,
     )
     for task_id, task in queued:
         if active >= MAX_ACTIVE:

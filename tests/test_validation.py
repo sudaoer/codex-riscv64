@@ -14,18 +14,17 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import validate  # noqa: E402
-from release_lib import ReleaseError, REQUIRED_K3_TESTS  # noqa: E402
+from release_lib import ReleaseError, REQUIRED_VALIDATION_TESTS  # noqa: E402
 from validation_ssh import SSHConnection  # noqa: E402
 
 
 class ValidationTests(unittest.TestCase):
-    def test_parser_keeps_legacy_k3_defaults(self) -> None:
+    def test_parser_defaults_to_qemu(self) -> None:
         args = validate.parser().parse_args(["--run-id", "42"])
-        self.assertEqual(args.target, "k3")
-        self.assertEqual(args.ssh_host, "k3")
+        self.assertEqual(args.target, "qemu")
         self.assertEqual(args.qemu_cpus, 4)
         self.assertEqual(args.qemu_memory_mib, 4096)
-        self.assertIsNone(args.timeout_scale)
+        self.assertEqual(args.timeout_scale, 10.0)
         self.assertFalse(args.candidate_policy)
 
     def test_qemu_defaults_and_scale(self) -> None:
@@ -34,7 +33,6 @@ class ValidationTests(unittest.TestCase):
         )
         self.assertEqual(args.target, "qemu")
         self.assertEqual(args.timeout_scale, 2.5)
-        self.assertEqual(validate.target_name(args.target), "qemu-system-riscv64")
 
     def test_candidate_sources_are_mutually_exclusive(self) -> None:
         for arguments in ([], ["--run-id", "42", "--candidate-dir", "candidate"]):
@@ -72,13 +70,13 @@ class ValidationTests(unittest.TestCase):
 
     def test_remote_directory_requires_strict_ascii_suffix(self) -> None:
         self.assertEqual(
-            validate.checked_remote_directory("/tmp/codex-riscv64-k3.A1b2"),
-            "/tmp/codex-riscv64-k3.A1b2",
+            validate.checked_remote_directory("/tmp/codex-riscv64-qemu.A1b2"),
+            "/tmp/codex-riscv64-qemu.A1b2",
         )
         for value in (
-            "/tmp/codex-riscv64-k3.",
-            "/tmp/codex-riscv64-k3.é",
-            "/tmp/codex-riscv64-k3.A/../x",
+            "/tmp/codex-riscv64-qemu.",
+            "/tmp/codex-riscv64-qemu.é",
+            "/tmp/codex-riscv64-qemu.A/../x",
         ):
             with self.assertRaises(ReleaseError):
                 validate.checked_remote_directory(value)
@@ -124,63 +122,38 @@ class ValidationTests(unittest.TestCase):
                     validate._validate(args)
             report = json.loads(output.read_text())
             self.assertEqual(report["overall"], "fail")
-            self.assertEqual(report["validation_target"], "native-k3")
-            self.assertEqual(set(report["tests"]), set(REQUIRED_K3_TESTS))
+            self.assertEqual(report["validation_target"], "qemu-system-riscv64")
+            self.assertEqual(set(report["tests"]), set(REQUIRED_VALIDATION_TESTS))
             self.assertFalse(
                 any("workflow" in str(call) for call in run_mock.call_args_list)
             )
-
-    def test_malformed_ssh_host_fails_before_github_download(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "report.json"
-            args = validate.parser().parse_args(
-                [
-                    "--run-id",
-                    "42",
-                    "--ssh-host",
-                    "host:/tmp/remote",
-                    "--output",
-                    str(output),
-                ]
-            )
-            policy = SimpleNamespace(
-                distribution=SimpleNamespace(repository="owner/repo")
-            )
-            with (
-                patch("validate.load_policy", return_value=policy),
-                patch("validate.run") as run_mock,
-            ):
-                with self.assertRaises(ValueError):
-                    validate._validate(args)
-            self.assertEqual(json.loads(output.read_text())["overall"], "fail")
-            run_mock.assert_not_called()
 
     def test_guest_report_requires_all_checks(self) -> None:
         raw = {
             "validation_target": "qemu-system-riscv64",
             "host": {"system": "Linux", "machine": "riscv64"},
             "overall": "pass",
-            "tests": {name: "pass" for name in REQUIRED_K3_TESTS},
+            "tests": {name: "pass" for name in REQUIRED_VALIDATION_TESTS},
         }
-        validate._assert_guest_report("qemu", raw)
-        raw["validation_target"] = "native-k3"
+        validate._assert_guest_report(raw)
+        raw["validation_target"] = "unexpected"
         with self.assertRaises(ReleaseError):
-            validate._assert_guest_report("qemu", raw)
+            validate._assert_guest_report(raw)
         raw["validation_target"] = "qemu-system-riscv64"
         raw["tests"]["installer"] = "fail"
         with self.assertRaises(ReleaseError):
-            validate._assert_guest_report("qemu", raw)
+            validate._assert_guest_report(raw)
 
     def test_smoke_report_error_keeps_raw_tests_for_failure_report(self) -> None:
         raw = {
             "validation_target": "qemu-system-riscv64",
             "overall": "pass",
             "host": {"system": "Linux", "machine": "riscv64"},
-            "tests": {name: "pass" for name in REQUIRED_K3_TESTS},
+            "tests": {name: "pass" for name in REQUIRED_VALIDATION_TESTS},
             "details": {"installer": "completed"},
         }
         error = validate.SmokeReportError("smoke exited with status 1", raw)
-        report = validate._failure_report("qemu", error)
+        report = validate._failure_report(error)
         report.update(error.report)
         report["overall"] = "fail"
         self.assertEqual(report["tests"]["installer"], "pass")
@@ -203,14 +176,19 @@ class ValidationTests(unittest.TestCase):
             }
             raw = {
                 "schema_version": 1,
-                "validation_target": "native-k3",
+                "validation_target": "qemu-system-riscv64",
                 "overall": "pass",
                 "host": {"system": "Linux", "machine": "riscv64"},
-                "tests": {name: "pass" for name in REQUIRED_K3_TESTS},
+                "tests": {name: "pass" for name in REQUIRED_VALIDATION_TESTS},
                 "details": {"installer": "ok"},
                 "finished_at": "2026-09-05T00:00:00+00:00",
             }
             run_info = {"html_url": "https://example.test/run/42"}
+            qemu = MagicMock()
+            qemu.metadata = {}
+            qemu.__enter__.return_value = SimpleNamespace(
+                connection=MagicMock(), metadata=qemu.metadata
+            )
             with (
                 patch("validate.load_policy", return_value=policy),
                 patch(
@@ -221,7 +199,7 @@ class ValidationTests(unittest.TestCase):
                 patch("validate.validate_candidate_run"),
                 patch("validate.load_manifest", return_value=manifest),
                 patch("validate.validate_candidate", return_value=candidate),
-                patch("validate.SSHConnection"),
+                patch("validate._qemu_session", return_value=qemu),
                 patch("validate._run_smoke", return_value=raw),
                 patch(
                     "validate.preflight_publish",
@@ -241,9 +219,9 @@ class ValidationTests(unittest.TestCase):
             )
 
     def test_locked_candidate_validates_after_upstream_advances(self) -> None:
-        for target, candidate_policy in (("k3", False), ("qemu", False), ("qemu", True)):
+        for candidate_policy in (False, True):
             with (
-                self.subTest(target=target),
+                self.subTest(candidate_policy=candidate_policy),
                 tempfile.TemporaryDirectory() as directory,
             ):
                 output = Path(directory) / "report.json"
@@ -251,8 +229,6 @@ class ValidationTests(unittest.TestCase):
                     [
                         "--run-id",
                         "42",
-                        "--target",
-                        target,
                         "--output",
                         str(output),
                         "--skip-attestation",
@@ -271,10 +247,10 @@ class ValidationTests(unittest.TestCase):
                 }
                 raw = {
                     "schema_version": 1,
-                    "validation_target": validate.target_name(target),
+                    "validation_target": "qemu-system-riscv64",
                     "overall": "pass",
                     "host": {"system": "Linux", "machine": "riscv64"},
-                    "tests": {name: "pass" for name in REQUIRED_K3_TESTS},
+                    "tests": {name: "pass" for name in REQUIRED_VALIDATION_TESTS},
                     "details": {"installer": "ok"},
                     "finished_at": "2026-09-05T00:00:00+00:00",
                 }
@@ -298,7 +274,6 @@ class ValidationTests(unittest.TestCase):
                     patch("validate.read_json_object", return_value=candidate),
                     patch("validate.fetch_candidate_policy", return_value=pinned_policy) as fetch_policy,
                     patch("validate.validate_candidate", return_value=candidate),
-                    patch("validate.SSHConnection"),
                     patch("validate._qemu_session", return_value=qemu),
                     patch("validate._run_smoke", return_value=raw),
                     patch("validate.preflight_publish") as preflight,
@@ -354,7 +329,7 @@ class ValidationTests(unittest.TestCase):
                 "validation_target": "qemu-system-riscv64",
                 "overall": "pass",
                 "host": {"system": "Linux", "machine": "riscv64"},
-                "tests": {name: "pass" for name in REQUIRED_K3_TESTS},
+                "tests": {name: "pass" for name in REQUIRED_VALIDATION_TESTS},
             }
             qemu = MagicMock()
             qemu.metadata = {"guest": "riscv64"}
@@ -368,7 +343,7 @@ class ValidationTests(unittest.TestCase):
                 self.assertEqual(metadata, candidate)
                 self.assertNotEqual(snapshot_dir, candidate_dir)
                 self.assertEqual((snapshot_dir / "asset").read_bytes(), b"x")
-                self.assertEqual(kwargs["target"], "qemu")
+                self.assertEqual(kwargs["timeout_scale"], 10.0)
                 return raw
 
             with (

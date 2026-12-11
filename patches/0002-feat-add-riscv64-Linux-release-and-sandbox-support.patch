@@ -4,15 +4,15 @@ Date: Sat, 8 Aug 2026 23:18:51 +0800
 Subject: [PATCH 2/4] feat: add riscv64 Linux release and sandbox support
 
 ---
- .github/scripts/install-musl-build-tools.sh | 93 ++++++++++++++++++++++--------
+ .github/scripts/install-musl-build-tools.sh | 92 ++++++++++++++++++++++--------
  .github/scripts/install-musl-openssl.sh     |  1 +
  codex-rs/bwrap/build.rs                     | 11 +++-
  codex-rs/core/Cargo.toml                    |  4 ++
  codex-rs/linux-sandbox/src/seccomp.rs       |  2 +
- 5 files changed, 88 insertions(+), 23 deletions(-)
+ 5 files changed, 88 insertions(+), 22 deletions(-)
 
 diff --git a/.github/scripts/install-musl-build-tools.sh b/.github/scripts/install-musl-build-tools.sh
-index a7d37b7ff9..5cd37e3174 100644
+index a7d37b7ff9..896c95f008 100644
 --- a/.github/scripts/install-musl-build-tools.sh
 +++ b/.github/scripts/install-musl-build-tools.sh
 @@ -16,8 +16,10 @@ if [[ -n "${APT_INSTALL_ARGS:-}" ]]; then
@@ -80,9 +80,7 @@ index a7d37b7ff9..5cd37e3174 100644
  else
    echo "musl gcc not found after install; arch=${arch}" >&2
    exit 1
-@@ -49,11 +80,6 @@ fi
-
- OPENSSL_CC="${musl_linker}" bash "$(dirname "${BASH_SOURCE[0]}")/install-musl-openssl.sh"
+@@ -51,9 +82,4 @@
  
 -zig_target="${TARGET/-unknown-linux-musl/-linux-musl}"
 -runner_temp="${RUNNER_TEMP:-/tmp}"
@@ -92,24 +90,24 @@ index a7d37b7ff9..5cd37e3174 100644
  libcap_root="${tool_root}/libcap-${libcap_version}"
  libcap_src_root="${libcap_root}/src"
  libcap_prefix="${libcap_root}/prefix"
-@@ -68,10 +94,14 @@ if [[ ! -f "${libcap_prefix}/lib/libcap.a" ]]; then
+@@ -68,4 +94,5 @@
  
    tar -xJf "${libcap_tarball}" -C "${libcap_src_root}"
    libcap_source_dir="${libcap_src_root}/libcap-${libcap_version}"
--  make -C "${libcap_source_dir}/libcap" -j"$(nproc)" \
 +  make -C "${libcap_source_dir}/libcap" clean
-+  make -C "${libcap_source_dir}/libcap" -j"$(nproc)" libcap.a \
-     CC="${musl_linker}" \
-+    BUILD_CC=cc \
+   make -C "${libcap_source_dir}/libcap" -j"$(nproc)" \
+@@ -73,5 +100,9 @@
      AR=ar \
 -    RANLIB=ranlib
 +    RANLIB=ranlib \
++    BUILD_CC=cc \
 +    SHARED=no \
-+    PTHREADS=no
++    PTHREADS=no \
++    libcap.a
  
    cp "${libcap_source_dir}/libcap/libcap.a" "${libcap_prefix}/lib/libcap.a"
    cp "${libcap_source_dir}/libcap/include/uapi/linux/capability.h" "${libcap_prefix}/include/linux/capability.h"
-@@ -231,7 +261,9 @@ else
+@@ -231,7 +262,9 @@ else
  fi
  
  if [[ -n "${sysroot}" && "${sysroot}" != "/" ]]; then
@@ -120,7 +118,7 @@ index a7d37b7ff9..5cd37e3174 100644
    boring_sysroot_var="BORING_BSSL_SYSROOT_${TARGET}"
    boring_sysroot_var="${boring_sysroot_var//-/_}"
    echo "${boring_sysroot_var}=${sysroot}" >> "$GITHUB_ENV"
-@@ -245,16 +277,28 @@ if [[ "${TARGET}" == "aarch64-unknown-linux-musl" ]]; then
+@@ -245,16 +278,28 @@ if [[ "${TARGET}" == "aarch64-unknown-linux-musl" ]]; then
    cxxflags="${cxxflags} -Wno-error=frame-larger-than"
  fi
  
@@ -155,7 +153,7 @@ index a7d37b7ff9..5cd37e3174 100644
 +target_cxxflags_var="${target_cxxflags_var//-/_}"
 +echo "${target_cxxflags_var}=${cxxflags}" >> "$GITHUB_ENV"
 
-@@ -261,18 +305,23 @@
+@@ -261,18 +306,23 @@
  cargo_linker_var="CARGO_TARGET_${TARGET^^}_LINKER"
  cargo_linker_var="${cargo_linker_var//-/_}"
  echo "${cargo_linker_var}=${musl_linker}" >> "$GITHUB_ENV"
@@ -182,7 +180,7 @@ index a7d37b7ff9..5cd37e3174 100644
  pkg_config_path_var="PKG_CONFIG_PATH_${TARGET}"
  pkg_config_path_var="${pkg_config_path_var//-/_}"
  echo "${pkg_config_path_var}=${libcap_pkgconfig_dir}" >> "$GITHUB_ENV"
-@@ -283,7 +332,9 @@ pkg_config_libdir_var="${pkg_config_libdir_var//-/_}"
+@@ -283,7 +333,9 @@ pkg_config_libdir_var="${pkg_config_libdir_var//-/_}"
  echo "${pkg_config_libdir_var}=${libcap_pkgconfig_dir}" >> "$GITHUB_ENV"
  
  if [[ -n "${sysroot}" && "${sysroot}" != "/" ]]; then

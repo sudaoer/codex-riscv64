@@ -4,7 +4,5 @@ __pycache__/
 .mypy_cache/
 .work/
 dist/
-k3-report-*.json
 qemu-report-*.json
-k3-report-*-logs/
 qemu-report-*-logs/

@@ -457,16 +457,9 @@ def _check_manual_authorization(
 
 def _decode_manual_report(value: str) -> bytes:
     try:
-        raw = base64.b64decode(value, validate=True)
+        return base64.b64decode(value, validate=True)
     except (binascii.Error, ValueError) as error:
         raise HandoffError("manual validation report is not valid base64") from error
-    try:
-        decoded = json.loads(raw)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise HandoffError("manual validation report is invalid JSON") from error
-    if not isinstance(decoded, dict):
-        raise HandoffError("manual validation report must be a JSON object")
-    return raw
 
 
 def prepare_report(
@@ -528,13 +521,13 @@ def prepare_report(
             if not stat.S_ISREG(report_path.stat().st_mode):
                 raise HandoffError("QEMU validation report must be a regular file")
             raw = report_path.read_bytes()
-            _validate_report_bytes(raw, candidate_run_id)
         finally:
             shutil.rmtree(temporary, ignore_errors=True)
     else:
         deadline = (now or client.monotonic)() + max_wait
         _check_manual_authorization(client, env, deadline=deadline)
         raw = _decode_manual_report(report_b64)
+    _validate_report_bytes(raw, candidate_run_id)
     _write_atomic(output, raw)
     return raw
 
