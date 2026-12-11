@@ -4,6 +4,8 @@
   "tasks": {
     "56551409e573b7cde2115fc12554766e549136cc5434f91032a4649ec691e1c0": {
       "created_at": "2026-12-11T04:22:08.978089+00:00",
+      "dispatched_at": "2026-12-11T04:22:08.978089+00:00",
+      "reason": "dispatch requested",
       "release_lock": {
         "policy_sha256": "bde4eef6a708b29b0335fe15378aab45ebce13440051d4dbac91c35d440225c6",
         "schema_version": 1,
@@ -23,7 +25,7 @@
       "release_tag": "riscv-v0.177.0-r1",
       "runs": {},
       "source_sha": "5717b9ec4b758aea6bdd886b3e949b4355f6b2a3",
-      "status": "queued",
+      "status": "dispatching",
       "version": "0.177.0"
     },
     "b169dade14b2a1709566f4b38bbe59c54f533056c21ddc765d783f062645dad9": {
