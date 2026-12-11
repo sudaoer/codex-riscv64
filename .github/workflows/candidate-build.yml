@@ -32,7 +32,7 @@ jobs:
   build:
     if: >-
       (github.event_name == 'workflow_dispatch' &&
-       github.ref == 'refs/heads/main') ||
+       github.ref == 'refs/heads/test/candidate-baseline-52CGTS') ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.actor.login != 'github-actions[bot]' &&
        github.event.workflow_run.head_branch == 'main')
@@ -351,7 +351,7 @@ jobs:
         env:
           DOWNSTREAM_SOURCE_SHA: ${{ steps.source.outputs.sha }}
         run: |
-          bash scripts/build_candidate.sh \
+          bash scripts/measure_build_memory.sh bash scripts/build_candidate.sh \
             --source-dir "${RUNNER_TEMP}/source" \
             --v8-dir "${RUNNER_TEMP}/v8" \
             --source-info "${RUNNER_TEMP}/source-info.json" \
