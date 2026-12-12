@@ -36,7 +36,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' &&
        github.ref == 'refs/heads/verify/candidate-speed-01773' &&
-       inputs.v8_run_id == '48799198197' && inputs.force_rebuild) ||
+       inputs.v8_run_id == '48925264230' && inputs.force_rebuild) ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.actor.login != 'github-actions[bot]' &&
        github.event.workflow_run.head_branch == 'main')
@@ -85,8 +85,7 @@ jobs:
               run = json.loads(response.stdout)
               expected = {
                   "path": ".github/workflows/v8-build.yml",
-                  "event": "workflow_run",
-                  "head_sha": "a7deebfc1cde982b8bdc31baf2ee9a7e7d5689c5",
+                  "event": "workflow_dispatch",
                   "head_branch": "main",
               }
               for key, value in expected.items():
@@ -99,7 +98,7 @@ jobs:
                   "GITHUB_REPOSITORY"
               ]:
                   raise SystemExit("V8 build repository mismatch")
-              if (run.get("actor") or {}).get("login") != "sudaoer":
+              if (run.get("actor") or {}).get("login") != "github-actions[bot]":
                   raise SystemExit("V8 build was not dispatched by the automated chain")
               if run.get("status") == "completed":
                   if run.get("conclusion") != "success":
@@ -394,7 +393,7 @@ jobs:
           name: codex-riscv64-build-inputs
           path: ${{ runner.temp }}/candidate-inputs.tar.gz
           if-no-files-found: error
-          retention-days: 5
+          retention-days: 14
           compression-level: 0
           overwrite: true
 
@@ -492,9 +491,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/rust-cache
           key: ${{ steps.sccache.outputs.prefix }}${{ needs.prepare.outputs.lock_digest }}
-          restore-keys: |
-            ${{ steps.sccache.outputs.prefix }}
-            verify-candidate-v1-48929147100
+          restore-keys: ${{ steps.sccache.outputs.prefix }}
 
       - name: 构建 ${{ matrix.part }} 发布二进制
         env:
@@ -511,16 +508,8 @@ jobs:
 
       - name: 统计编译缓存
         if: steps.sccache.outputs.prefix != ''
-        run: sccache --stop-server
-
-      - name: 上传计时报告
-        if: matrix.part != 'ripgrep'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: timings-${{ matrix.part }}
-          path: ${{ runner.temp }}/source/codex-rs/target/cargo-timings/
-          retention-days: 3
-          overwrite: true
+        run: |
+          sccache --stop-server || echo "::warning::未能收集 sccache 统计"
 
       - name: 上传编译产物
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -528,56 +517,19 @@ jobs:
           name: codex-riscv64-binaries-${{ matrix.part }}
           path: ${{ runner.temp }}/${{ matrix.part }}.tar.gz
           if-no-files-found: error
-          retention-days: 5
+          retention-days: 14
           compression-level: 0
           overwrite: true
 
       - name: 保存 Rust 编译缓存
         if: >-
           github.event_name == 'workflow_dispatch' &&
-          steps.sccache.outputs.prefix != '' &&
+          steps.rust_cache.outputs.cache-primary-key != '' &&
           steps.rust_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/rust-cache
           key: ${{ steps.rust_cache.outputs.cache-primary-key }}
-
-  cli-control:
-    name: 对照组 CLI 无编译缓存
-    needs: prepare
-    if: needs.prepare.outputs.build_required == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    permissions:
-      contents: read
-      artifact-metadata: write
-    steps:
-      - *checkout-orchestration
-      - *download-build-inputs
-      - *extract-build-inputs
-      - *locked-rust
-      - run: *setup-cargo
-      - *locked-zig
-      - run: *install-prerequisites
-      - env:
-          TARGET: ${{ needs.prepare.outputs.target }}
-        run: *setup-musl
-
-      - name: 编译 CLI 并输出摘要
-        env:
-          CARGO_PROFILE_RELEASE_DEBUG: "0"
-        run: |
-          bash workflow/scripts/measure_build_memory.sh \
-            bash workflow/scripts/compile_candidate.sh cli \
-            "${RUNNER_TEMP}/source" "${RUNNER_TEMP}/compiled" "${RUNNER_TEMP}/candidate-inputs/bwrap" "${RUNNER_TEMP}/v8"
-          sha256sum "$RUNNER_TEMP/compiled/codex"
-          stat -c %s "$RUNNER_TEMP/compiled/codex"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: timings-${{ github.job }}
-          path: ${{ runner.temp }}/source/codex-rs/target/cargo-timings/
-          retention-days: 3
-          overwrite: true
 
   package:
     needs: [prepare, compile]
@@ -642,7 +594,7 @@ jobs:
           name: codex-riscv64-candidate
           path: candidate/*
           if-no-files-found: error
-          retention-days: 5
+          retention-days: 14
           compression-level: 0
 
   continue-chain:

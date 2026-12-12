@@ -25,7 +25,7 @@ build_candidate_binaries() {
   for binary in "$@"; do
     cargo_args+=(--bin "$binary")
   done
-  cargo build --timings --locked --target "$candidate_target" --release "${cargo_args[@]}"
+  cargo build --locked --target "$candidate_target" --release "${cargo_args[@]}"
   for binary in "$@"; do
     strip_candidate_binary "$release_dir/$binary"
   done
