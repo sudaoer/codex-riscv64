@@ -113,6 +113,24 @@ class QemuWorkflowTests(unittest.TestCase):
                     dict.fromkeys(binaries, digest),
                 )
 
+    def test_compiler_cache_is_scoped_and_never_skips_builds(self) -> None:
+        job = CANDIDATE.split("\n  compile:\n", 1)[1].split("\n  package:\n", 1)[0]
+        setup, cache = job.split("      - name: 恢复 Rust 编译缓存", 1)
+        self.assertIn("if: matrix.part != 'ripgrep'", setup)
+        self.assertLess(setup.index("sha256sum -c -"), setup.index("RUSTC_WRAPPER="))
+        self.assertIn("SCCACHE_IDLE_TIMEOUT=0", setup)
+        self.assertIn("$version-$TARGET-$RUST-$ZIG-$PART-", setup)
+        restore, rest = cache.split("      - name: 构建 ${{ matrix.part }}", 1)
+        self.assertIn("path: ${{ runner.temp }}/rust-cache", restore)
+        self.assertIn("needs.prepare.outputs.lock_digest", restore)
+        self.assertIn("restore-keys: ${{ steps.sccache.outputs.prefix }}", restore)
+        build, save = rest.split("      - name: 保存 Rust 编译缓存", 1)
+        self.assertNotIn("cache-hit", build)
+        self.assertIn("compile_candidate.sh", build)
+        self.assertIn("github.event_name == 'workflow_dispatch'", save)
+        self.assertIn("steps.rust_cache.outputs.cache-hit != 'true'", save)
+        self.assertIn("key: ${{ steps.rust_cache.outputs.cache-primary-key }}", save)
+
     def test_qemu_validation_is_explicitly_dispatched_and_publishes_after_success(self) -> None:
         self.assertIn("workflow_dispatch:", QEMU)
         self.assertNotIn("workflow_run:", QEMU)

@@ -47,6 +47,7 @@ jobs:
       rust: ${{ steps.policy.outputs.rust }}
       zig: ${{ steps.policy.outputs.zig }}
       target: ${{ steps.policy.outputs.target }}
+      lock_digest: ${{ steps.policy.outputs.release_lock_sha256 }}
     permissions:
       actions: read
       contents: read
@@ -455,6 +456,42 @@ jobs:
           TARGET: ${{ needs.prepare.outputs.target }}
         run: *setup-musl
 
+      - name: 安装固定版本的 sccache
+        id: sccache
+        if: matrix.part != 'ripgrep'
+        env:
+          TARGET: ${{ needs.prepare.outputs.target }}
+          RUST: ${{ needs.prepare.outputs.rust }}
+          ZIG: ${{ needs.prepare.outputs.zig }}
+          PART: ${{ matrix.part }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          version=v0.21.0
+          dist="sccache-${version}-x86_64-unknown-linux-musl"
+          url="https://github.com/mozilla/sccache/releases/download/$version/$dist.tar.gz"
+          if ! curl -fsSL --retry 2 --max-time 60 -o sccache.tar.gz "$url"; then
+            echo "::warning::无法下载 sccache，本次直接编译"
+            exit 0
+          fi
+          echo "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80  sccache.tar.gz" | sha256sum -c -
+          tar -xzf sccache.tar.gz -C "$CARGO_HOME/bin" --strip-components=1 "$dist/sccache"
+          {
+            echo "RUSTC_WRAPPER=$CARGO_HOME/bin/sccache"
+            echo "SCCACHE_DIR=$RUNNER_TEMP/rust-cache"
+            echo "SCCACHE_CACHE_SIZE=2G"
+            echo "SCCACHE_IDLE_TIMEOUT=0"
+          } >> "$GITHUB_ENV"
+          echo "prefix=sccache-$version-$TARGET-$RUST-$ZIG-$PART-" >> "$GITHUB_OUTPUT"
+
+      - name: 恢复 Rust 编译缓存
+        if: steps.sccache.outputs.prefix != ''
+        id: rust_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/rust-cache
+          key: ${{ steps.sccache.outputs.prefix }}${{ needs.prepare.outputs.lock_digest }}
+          restore-keys: ${{ steps.sccache.outputs.prefix }}
+
       - name: 构建 ${{ matrix.part }} 发布二进制
         env:
           PART: ${{ matrix.part }}
@@ -468,6 +505,11 @@ jobs:
             bash workflow/scripts/compile_candidate.sh "${args[@]}"
           tar -C "${RUNNER_TEMP}/compiled" -czf "${RUNNER_TEMP}/${PART}.tar.gz" .
 
+      - name: 统计编译缓存
+        if: steps.sccache.outputs.prefix != ''
+        run: |
+          sccache --stop-server || echo "::warning::未能收集 sccache 统计"
+
       - name: 上传编译产物
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -477,6 +519,16 @@ jobs:
           retention-days: 14
           compression-level: 0
           overwrite: true
+
+      - name: 保存 Rust 编译缓存
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          steps.rust_cache.outputs.cache-primary-key != '' &&
+          steps.rust_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/rust-cache
+          key: ${{ steps.rust_cache.outputs.cache-primary-key }}
 
   package:
     needs: [prepare, compile]
