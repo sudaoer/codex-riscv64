@@ -313,14 +313,25 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
           rustup default "$RUST_VERSION"
 
+      - name: 检出构建脚本
+        if: steps.decide.outputs.build_required == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+
       - name: Use a hermetic Cargo home
         if: steps.decide.outputs.build_required == 'true'
         run: &setup-cargo |
           cargo_home="${RUNNER_TEMP}/cargo-home"
           mkdir -p "$cargo_home/bin"
-          : >"$cargo_home/config.toml"
           echo "CARGO_HOME=$cargo_home" >> "$GITHUB_ENV"
           echo "$cargo_home/bin" >> "$GITHUB_PATH"
+
+      - name: 准备锁定的 V8 Rust 源码
+        if: steps.decide.outputs.build_required == 'true'
+        run: python3 workflow/scripts/prepare_cargo_v8.py "${RUNNER_TEMP}/source" "$CARGO_HOME"
 
       - name: Check target Cargo lockfile
         if: steps.decide.outputs.build_required == 'true'
@@ -352,14 +363,6 @@ jobs:
           TARGET: ${{ steps.policy.outputs.target }}
         run: &setup-musl bash "${RUNNER_TEMP}/source/.github/scripts/install-musl-build-tools.sh"
 
-      - name: 检出构建脚本
-        if: steps.decide.outputs.build_required == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: workflow
-          persist-credentials: false
-
       - name: 编译共享 bwrap
         if: steps.decide.outputs.build_required == 'true'
         run: |
@@ -369,12 +372,17 @@ jobs:
 
       - name: 归档已校验的构建输入
         if: steps.decide.outputs.build_required == 'true'
+        env:
+          TARGET: ${{ steps.policy.outputs.target }}
+        working-directory: ${{ runner.temp }}
         run: |
           git -c advice.detachedHead=false clone --no-local --no-tags --depth 1 \
             "${RUNNER_TEMP}/source" "${RUNNER_TEMP}/handoff/source"
           tar -czf "${RUNNER_TEMP}/candidate-inputs.tar.gz" \
             -C "${RUNNER_TEMP}/handoff" source \
-            -C "${RUNNER_TEMP}" source-info.json v8 handoff/release-lock.json candidate-inputs
+            -C "${RUNNER_TEMP}" source-info.json v8 handoff/release-lock.json candidate-inputs \
+            cargo-home/config.toml cargo-home/cargo-v8 \
+            "codex-musl-tools-${TARGET}"/{openssl-*,libcap-*}/prefix
 
       - name: 上传构建输入
         if: steps.decide.outputs.build_required == 'true'
@@ -450,6 +458,7 @@ jobs:
       - name: 构建 ${{ matrix.part }} 发布二进制
         env:
           PART: ${{ matrix.part }}
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
         run: |
           args=("$PART" "${RUNNER_TEMP}/source" "${RUNNER_TEMP}/compiled")
           if [[ "$PART" != ripgrep ]]; then
