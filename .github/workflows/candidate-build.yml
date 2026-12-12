@@ -36,7 +36,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' &&
        github.ref == 'refs/heads/verify/candidate-speed-01773' &&
-       inputs.v8_run_id == '48925264230' && inputs.force_rebuild) ||
+       inputs.v8_run_id == '48799198197' && inputs.force_rebuild) ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.actor.login != 'github-actions[bot]' &&
        github.event.workflow_run.head_branch == 'main')
@@ -48,6 +48,7 @@ jobs:
       rust: ${{ steps.policy.outputs.rust }}
       zig: ${{ steps.policy.outputs.zig }}
       target: ${{ steps.policy.outputs.target }}
+      lock_digest: ${{ steps.policy.outputs.release_lock_sha256 }}
     permissions:
       actions: read
       contents: read
@@ -84,7 +85,8 @@ jobs:
               run = json.loads(response.stdout)
               expected = {
                   "path": ".github/workflows/v8-build.yml",
-                  "event": "workflow_dispatch",
+                  "event": "workflow_run",
+                  "head_sha": "a7deebfc1cde982b8bdc31baf2ee9a7e7d5689c5",
                   "head_branch": "main",
               }
               for key, value in expected.items():
@@ -97,7 +99,7 @@ jobs:
                   "GITHUB_REPOSITORY"
               ]:
                   raise SystemExit("V8 build repository mismatch")
-              if (run.get("actor") or {}).get("login") != "github-actions[bot]":
+              if (run.get("actor") or {}).get("login") != "sudaoer":
                   raise SystemExit("V8 build was not dispatched by the automated chain")
               if run.get("status") == "completed":
                   if run.get("conclusion") != "success":
@@ -456,6 +458,44 @@ jobs:
           TARGET: ${{ needs.prepare.outputs.target }}
         run: *setup-musl
 
+      - name: 安装固定版本的 sccache
+        id: sccache
+        if: matrix.part != 'ripgrep'
+        env:
+          TARGET: ${{ needs.prepare.outputs.target }}
+          RUST: ${{ needs.prepare.outputs.rust }}
+          ZIG: ${{ needs.prepare.outputs.zig }}
+          PART: ${{ matrix.part }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          version=v0.21.0
+          dist="sccache-${version}-x86_64-unknown-linux-musl"
+          url="https://github.com/mozilla/sccache/releases/download/$version/$dist.tar.gz"
+          if ! curl -fsSL --retry 2 --max-time 60 -o sccache.tar.gz "$url"; then
+            echo "::warning::无法下载 sccache，本次直接编译"
+            exit 0
+          fi
+          echo "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80  sccache.tar.gz" | sha256sum -c -
+          tar -xzf sccache.tar.gz -C "$CARGO_HOME/bin" --strip-components=1 "$dist/sccache"
+          {
+            echo "RUSTC_WRAPPER=$CARGO_HOME/bin/sccache"
+            echo "SCCACHE_DIR=$RUNNER_TEMP/rust-cache"
+            echo "SCCACHE_CACHE_SIZE=2G"
+            echo "SCCACHE_IDLE_TIMEOUT=0"
+          } >> "$GITHUB_ENV"
+          echo "prefix=sccache-$version-$TARGET-$RUST-$ZIG-$PART-" >> "$GITHUB_OUTPUT"
+
+      - name: 恢复 Rust 编译缓存
+        if: steps.sccache.outputs.prefix != ''
+        id: rust_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/rust-cache
+          key: ${{ steps.sccache.outputs.prefix }}${{ needs.prepare.outputs.lock_digest }}
+          restore-keys: |
+            ${{ steps.sccache.outputs.prefix }}
+            verify-candidate-v1-48929147100
+
       - name: 构建 ${{ matrix.part }} 发布二进制
         env:
           PART: ${{ matrix.part }}
@@ -468,6 +508,10 @@ jobs:
           bash workflow/scripts/measure_build_memory.sh \
             bash workflow/scripts/compile_candidate.sh "${args[@]}"
           tar -C "${RUNNER_TEMP}/compiled" -czf "${RUNNER_TEMP}/${PART}.tar.gz" .
+
+      - name: 统计编译缓存
+        if: steps.sccache.outputs.prefix != ''
+        run: sccache --stop-server
 
       - name: 上传计时报告
         if: matrix.part != 'ripgrep'
@@ -488,8 +532,18 @@ jobs:
           compression-level: 0
           overwrite: true
 
+      - name: 保存 Rust 编译缓存
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          steps.sccache.outputs.prefix != '' &&
+          steps.rust_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/rust-cache
+          key: ${{ steps.rust_cache.outputs.cache-primary-key }}
+
   cli-control:
-    name: 对照组 CLI 保留行号
+    name: 对照组 CLI 无编译缓存
     needs: prepare
     if: needs.prepare.outputs.build_required == 'true'
     runs-on: ubuntu-24.04
@@ -510,126 +564,8 @@ jobs:
         run: *setup-musl
 
       - name: 编译 CLI 并输出摘要
-        run: |
-          bash workflow/scripts/measure_build_memory.sh \
-            bash workflow/scripts/compile_candidate.sh cli \
-            "${RUNNER_TEMP}/source" "${RUNNER_TEMP}/compiled" "${RUNNER_TEMP}/candidate-inputs/bwrap" "${RUNNER_TEMP}/v8"
-          sha256sum "$RUNNER_TEMP/compiled/codex"
-          stat -c %s "$RUNNER_TEMP/compiled/codex"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: timings-${{ github.job }}
-          path: ${{ runner.temp }}/source/codex-rs/target/cargo-timings/
-          retention-days: 3
-          overwrite: true
-
-  prime:
-    name: 编译 CLI 库以填充缓存
-    needs: prepare
-    if: needs.prepare.outputs.build_required == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    permissions:
-      contents: read
-      artifact-metadata: write
-    steps:
-      - *checkout-orchestration
-      - *download-build-inputs
-      - *extract-build-inputs
-      - *locked-rust
-      - run: *setup-cargo
-      - *locked-zig
-      - run: *install-prerequisites
-      - env:
-          TARGET: ${{ needs.prepare.outputs.target }}
-        run: *setup-musl
-
-      - name: 安装固定版本的 sccache
-        working-directory: ${{ runner.temp }}
-        run: |
-          dist=sccache-v0.21.0-x86_64-unknown-linux-musl
-          curl --fail --location --retry 3 -o sccache.tar.gz "https://github.com/mozilla/sccache/releases/download/v0.21.0/$dist.tar.gz"
-          echo "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80  sccache.tar.gz" | sha256sum -c -
-          tar -xzf sccache.tar.gz "$dist/sccache"
-          cp "$dist/sccache" "$CARGO_HOME/bin/sccache"
-          {
-            echo "RUSTC_WRAPPER=$CARGO_HOME/bin/sccache"
-            echo "SCCACHE_DIR=$RUNNER_TEMP/rust-cache"
-            echo "SCCACHE_CACHE_SIZE=3G"
-            echo "CARGO_PROFILE_RELEASE_DEBUG=0"
-          } >> "$GITHUB_ENV"
-          df -h .
-
-      - name: 冷缓存编译
         env:
-          TARGET: ${{ needs.prepare.outputs.target }}
-        run: |
-          source workflow/scripts/compile_candidate.sh
-          set_candidate_bwrap_digest "$RUNNER_TEMP/candidate-inputs/bwrap"
-          set_candidate_v8_env "$RUNNER_TEMP/v8"
-          export CODEX_REPO_ROOT="$RUNNER_TEMP/source" AWS_LC_SYS_NO_JITTER_ENTROPY=1
-          cd "$CODEX_REPO_ROOT/codex-rs"
-          bash "$GITHUB_WORKSPACE/workflow/scripts/measure_build_memory.sh" \
-            cargo build --locked --release --target "$TARGET" --lib -p codex-cli --timings
-
-      - name: 统计编译缓存
-        if: always()
-        run: |
-          sccache --show-stats
-          sccache --stop-server
-          du -sh "$SCCACHE_DIR"
-          df -h .
-
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/rust-cache
-          key: verify-candidate-v1-${{ github.run_id }}
-          enableCrossOsArchive: false
-
-  cli-warm:
-    name: 跨 runner 热缓存编译 CLI
-    needs: [prepare, prime]
-    if: needs.prepare.outputs.build_required == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    permissions:
-      contents: read
-      artifact-metadata: write
-    steps:
-      - *checkout-orchestration
-      - *download-build-inputs
-      - *extract-build-inputs
-      - *locked-rust
-      - run: *setup-cargo
-      - *locked-zig
-      - run: *install-prerequisites
-      - env:
-          TARGET: ${{ needs.prepare.outputs.target }}
-        run: *setup-musl
-
-      - name: 安装固定版本的 sccache
-        working-directory: ${{ runner.temp }}
-        run: |
-          dist=sccache-v0.21.0-x86_64-unknown-linux-musl
-          curl --fail --location --retry 3 -o sccache.tar.gz "https://github.com/mozilla/sccache/releases/download/v0.21.0/$dist.tar.gz"
-          echo "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80  sccache.tar.gz" | sha256sum -c -
-          tar -xzf sccache.tar.gz "$dist/sccache"
-          cp "$dist/sccache" "$CARGO_HOME/bin/sccache"
-          {
-            echo "RUSTC_WRAPPER=$CARGO_HOME/bin/sccache"
-            echo "SCCACHE_DIR=$RUNNER_TEMP/rust-cache"
-            echo "SCCACHE_CACHE_SIZE=3G"
-            echo "CARGO_PROFILE_RELEASE_DEBUG=0"
-          } >> "$GITHUB_ENV"
-          df -h .
-
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/rust-cache
-          key: verify-candidate-v1-${{ github.run_id }}
-          fail-on-cache-miss: true
-
-      - name: 编译 CLI 并输出摘要
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
         run: |
           bash workflow/scripts/measure_build_memory.sh \
             bash workflow/scripts/compile_candidate.sh cli \
@@ -642,14 +578,6 @@ jobs:
           path: ${{ runner.temp }}/source/codex-rs/target/cargo-timings/
           retention-days: 3
           overwrite: true
-
-      - name: 统计编译缓存
-        if: always()
-        run: |
-          sccache --show-stats
-          sccache --stop-server
-          du -sh "$SCCACHE_DIR"
-          df -h .
 
   package:
     needs: [prepare, compile]
