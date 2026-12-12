@@ -108,8 +108,8 @@ compile_candidate() {
   local binaries=()
   case "$group" in
     bwrap) binaries=(bwrap) ;;
-    cli) binaries=(codex codex-code-mode-host codex-responses-api-proxy) ;;
-    app-server) binaries=(codex-app-server codex-exec-server) ;;
+    cli) binaries=(codex) ;;
+    app-server) binaries=(codex-app-server codex-exec-server codex-code-mode-host codex-responses-api-proxy) ;;
     ripgrep)
       local rg_root="${RUNNER_TEMP:?需要设置 RUNNER_TEMP}/ripgrep-$candidate_target"
       install_candidate_ripgrep "$rg_root"

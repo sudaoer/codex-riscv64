@@ -152,7 +152,10 @@ jobs:
 
       - name: Check Cargo workspace metadata
         working-directory: ${{ runner.temp }}/source/codex-rs
+        env:
+          CARGO_HOME: ${{ runner.temp }}/cargo-home
         run: |
+          python3 "$GITHUB_WORKSPACE/scripts/prepare_cargo_v8.py" "${RUNNER_TEMP}/source" "$CARGO_HOME"
           cargo metadata \
             --locked \
             --format-version 1 \

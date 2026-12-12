@@ -1,10 +1,10 @@
+import hashlib
 import os
 import subprocess
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
-
 
 ROOT = Path(__file__).resolve().parents[1]
 CANDIDATE = (ROOT / ".github/workflows/candidate-build.yml").read_text()
@@ -58,6 +58,78 @@ class QemuWorkflowTests(unittest.TestCase):
             package.index("name: codex-riscv64-candidate"),
         )
         self.assertNotIn("overwrite: true", package)
+
+    def test_candidate_shares_v8_source_and_musl_libraries(self) -> None:
+        prepare, jobs = CANDIDATE.split("\n  compile:\n", 1)
+        self.assertLess(
+            prepare.index("workflow/scripts/prepare_cargo_v8.py"),
+            prepare.index("cargo metadata"),
+        )
+        self.assertIn("cargo-home/config.toml cargo-home/cargo-v8", prepare)
+        self.assertIn(
+            '"codex-musl-tools-${TARGET}"/{openssl-*,libcap-*}/prefix', prepare
+        )
+        self.assertNotIn('>"$cargo_home/config.toml"', prepare)
+        compile_job = jobs.split("\n  package:\n", 1)[0]
+        self.assertLess(
+            compile_job.index("&extract-build-inputs"),
+            compile_job.index("run: *setup-musl"),
+        )
+
+    def test_candidate_binary_groups_use_shared_inputs(self) -> None:
+        script = ROOT / "scripts/compile_candidate.sh"
+        stub = """
+            source "$1"
+            expected_v8="$PWD/v8/librusty_v8_ptrcomp_sandbox_release_${candidate_target}.a.gz"
+            build_candidate_binaries() {
+                test "$RUSTY_V8_ARCHIVE" = "$expected_v8"
+                mkdir -p "$1"
+                echo -n "$CODEX_BWRAP_SHA256" > "$1/$2"
+            }
+            STRIP=true compile_candidate "$2" source "$2" bwrap v8
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "source/codex-rs").mkdir(parents=True)
+            (root / "v8").mkdir()
+            (root / "bwrap").write_bytes(b"bwrap")
+            digest = hashlib.sha256(b"bwrap").hexdigest()
+            for part, binaries in {
+                "cli": ["codex"],
+                "app-server": [
+                    "codex-app-server",
+                    "codex-exec-server",
+                    "codex-code-mode-host",
+                    "codex-responses-api-proxy",
+                ],
+            }.items():
+                subprocess.run(
+                    ["bash", "-eu", "-c", stub, "bash", str(script), part],
+                    cwd=root,
+                    check=True,
+                )
+                self.assertEqual(
+                    {p.name: p.read_text() for p in (root / part).iterdir()},
+                    dict.fromkeys(binaries, digest),
+                )
+
+    def test_compiler_cache_is_scoped_and_never_skips_builds(self) -> None:
+        job = CANDIDATE.split("\n  compile:\n", 1)[1].split("\n  package:\n", 1)[0]
+        setup, cache = job.split("      - name: 恢复 Rust 编译缓存", 1)
+        self.assertIn("if: matrix.part != 'ripgrep'", setup)
+        self.assertLess(setup.index("sha256sum -c -"), setup.index("RUSTC_WRAPPER="))
+        self.assertIn("SCCACHE_IDLE_TIMEOUT=0", setup)
+        self.assertIn("$version-$TARGET-$RUST-$ZIG-$PART-", setup)
+        restore, rest = cache.split("      - name: 构建 ${{ matrix.part }}", 1)
+        self.assertIn("path: ${{ runner.temp }}/rust-cache", restore)
+        self.assertIn("needs.prepare.outputs.lock_digest", restore)
+        self.assertIn("restore-keys: ${{ steps.sccache.outputs.prefix }}", restore)
+        build, save = rest.split("      - name: 保存 Rust 编译缓存", 1)
+        self.assertNotIn("cache-hit", build)
+        self.assertIn("compile_candidate.sh", build)
+        self.assertIn("github.event_name == 'workflow_dispatch'", save)
+        self.assertIn("steps.rust_cache.outputs.cache-hit != 'true'", save)
+        self.assertIn("key: ${{ steps.rust_cache.outputs.cache-primary-key }}", save)
 
     def test_qemu_validation_is_explicitly_dispatched_and_publishes_after_success(self) -> None:
         self.assertIn("workflow_dispatch:", QEMU)
