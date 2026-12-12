@@ -112,6 +112,17 @@ class PrepareCargoV8Tests(unittest.TestCase):
             prepare(self.root, self.home)
         self.assertEqual((self.home / "config.toml").read_text(), "")
 
+    def test_preserves_existing_cargo_config(self) -> None:
+        self.commit_v8()
+        self.home.mkdir()
+        config = self.home / "config.toml"
+        original = "[net]\noffline = true\n"
+        config.write_text(original)
+        with self.assertRaisesRegex(ValueError, "拒绝覆盖"):
+            prepare(self.root, self.home)
+        self.assertEqual(config.read_text(), original)
+        self.assertFalse((self.home / "cargo-v8").exists())
+
     def test_registry_uses_regular_cargo_resolution(self) -> None:
         self.lock.write_text(
             '[[package]]\nname = "v8"\nversion = "1.0.0"\n'

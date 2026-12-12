@@ -68,9 +68,11 @@ def prepare(source: Path, cargo_home: Path) -> None:
         raise ValueError("Cargo.lock 必须包含唯一的 v8 依赖")
 
     cargo_home = cargo_home.resolve()
+    config = cargo_home / "config.toml"
+    if config.is_symlink() or (config.exists() and config.stat().st_size):
+        raise ValueError(f"拒绝覆盖已有的 Cargo 配置 {config}")
     vendor = cargo_home / "cargo-v8"
     vendor.mkdir(parents=True)
-    config = cargo_home / "config.toml"
     config.touch()
     match = re.fullmatch(
         rf"git\+{re.escape(V8_GIT)}\?rev=([0-9a-f]{{40}})#\1", v8[0].get("source", "")
