@@ -155,6 +155,30 @@
       "source_sha": "5717b9ec4b758aea6bdd886b3e949b4355f6b2a3",
       "status": "failed",
       "version": "0.176.0"
+    },
+    "f2cd4ef97f8cd0b850566eee5ad06e118a35b7b73d29323f8c3a6185c71b789f": {
+      "created_at": "2026-12-15T22:14:28.469669+00:00",
+      "release_lock": {
+        "policy_sha256": "9713a1a354bb3acd22f43ac574c44c3cc6063c391a182d3d711a58770a8cf8fe",
+        "schema_version": 1,
+        "toolchain": {
+          "rust": "1.99.1",
+          "rusty_v8": "152.2.0",
+          "zig": "0.14.0"
+        },
+        "upstream": {
+          "commit_sha": "1009efd55b938f3e7c7e04d2ca19e4e54b2d389d",
+          "repository": "openai/codex",
+          "tag": "rust-v0.178.0",
+          "tag_object_sha": "fa33ba54c77c5b3075b8502471d26b9d95896309",
+          "version": "0.178.0"
+        }
+      },
+      "release_tag": "riscv-v0.178.0-r1",
+      "runs": {},
+      "source_sha": "7bd981ab9e2d2201080ccdb3e0b6d4d7b00af3f1",
+      "status": "queued",
+      "version": "0.178.0"
     }
   }
 }
