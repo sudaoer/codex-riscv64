@@ -159,7 +159,7 @@
     "f2cd4ef97f8cd0b850566eee5ad06e118a35b7b73d29323f8c3a6185c71b789f": {
       "created_at": "2026-12-15T22:14:28.469669+00:00",
       "dispatched_at": "2026-12-15T22:14:28.469669+00:00",
-      "reason": "dispatch requested",
+      "reason": "formal release exists",
       "release_lock": {
         "policy_sha256": "9713a1a354bb3acd22f43ac574c44c3cc6063c391a182d3d711a58770a8cf8fe",
         "schema_version": 1,
@@ -179,7 +179,7 @@
       "release_tag": "riscv-v0.178.0-r1",
       "runs": {},
       "source_sha": "7bd981ab9e2d2201080ccdb3e0b6d4d7b00af3f1",
-      "status": "dispatching",
+      "status": "published",
       "version": "0.178.0"
     }
   }
