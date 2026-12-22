@@ -17,7 +17,7 @@ RELEASE_TAG = "riscv-v1.2.3-r1"
 
 
 class InstallerTests(unittest.TestCase):
-    def test_relative_install_paths_produce_valid_absolute_links(self) -> None:
+    def test_install_sources_and_relative_paths(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             work = root / "work"
@@ -76,17 +76,14 @@ class InstallerTests(unittest.TestCase):
             command = [
                 "sh",
                 str(INSTALLER),
-                "--archive",
-                str(archive),
-                "--release-json",
-                str(release_json),
                 "--install-root",
                 "relative-root",
                 "--bin-dir",
                 "relative-bin",
             ]
+            local = ["--archive", str(archive), "--release-json", str(release_json)]
             for _ in range(2):
-                subprocess.run(command, cwd=work, env=environment, check=True)
+                subprocess.run(command + local, cwd=work, env=environment, check=True)
 
             expected_release = (
                 work / "relative-root" / "releases" / f"{RELEASE_TAG}-{TARGET}"
@@ -99,6 +96,31 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(codex.resolve(), expected_release / "bin" / "codex")
             self.assertTrue(Path(os.readlink(current)).is_absolute())
             self.assertTrue(Path(os.readlink(codex)).is_absolute())
+
+            fake_curl = fake_bin / "curl"
+            fake_curl.write_text(
+                '#!/bin/sh\n'
+                'echo "$2" >> urls\n'
+                'cp "../${2##*/}" "$4"\n'
+            )
+            fake_curl.chmod(0o755)
+            github = "https://github.com/sudaoer/codex-riscv64/releases"
+            cnb = "https://cnb.cool/example/codex-riscv64/-/releases"
+            for base in (github, cnb):
+                environment["CODEX_RISCV64_REPOSITORY"] = ""
+                environment["CODEX_RISCV64_RELEASE_BASE"] = "" if base == github else cnb + "/"
+                for pinned in (False, True):
+                    with self.subTest(base=base, pinned=pinned):
+                        urls = work / "urls"
+                        urls.write_text("")
+                        args = ["--version", RELEASE_TAG] if pinned else []
+                        subprocess.run(command + args, cwd=work, env=environment, check=True)
+                        version = f"{base}/download/{RELEASE_TAG}"
+                        metadata = version if pinned else f"{base}/latest/download"
+                        self.assertEqual(
+                            urls.read_text().splitlines(),
+                            [f"{metadata}/release.json", f"{version}/{archive.name}"],
+                        )
 
 
 if __name__ == "__main__":
