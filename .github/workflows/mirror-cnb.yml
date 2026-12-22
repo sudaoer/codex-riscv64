@@ -49,8 +49,9 @@ jobs:
           fi
           [[ "$TAG" =~ ^riscv-v[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq 'select(.draft == false and .prerelease == false) | .tag_name' | grep -Fx "$TAG"
-          export GIT_ASKPASS="$RUNNER_TEMP/cnb-askpass"
-          printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$CNB_TOKEN"' > "$GIT_ASKPASS"
-          chmod 700 "$GIT_ASKPASS"
-          git push "https://cnb@cnb.cool/$CNB_REPO.git" HEAD:refs/heads/main "refs/tags/$TAG:refs/tags/$TAG"
+          auth=$(printf 'cnb:%s' "$CNB_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          export CNB_AUTH="Authorization: Basic $auth"
+          git --config-env=http.https://cnb.cool/.extraHeader=CNB_AUTH push \
+            "https://cnb.cool/$CNB_REPO" HEAD:refs/heads/main "refs/tags/$TAG:refs/tags/$TAG"
           python3 scripts/mirror_cnb.py --repo "$CNB_REPO" --tag "$TAG"
