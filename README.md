@@ -10,6 +10,13 @@
 curl -fsSL https://github.com/sudaoer/codex-riscv64/releases/latest/download/install.sh | sh
 ```
 
+国内可从 [CNB 镜像](https://cnb.cool/sudoer/codex-riscv64/-/releases) 安装或更新。指定版本时请使用镜像中已有的标签。
+
+```sh
+curl -fsSL https://cnb.cool/sudoer/codex-riscv64/-/git/raw/main/scripts/install.sh |
+  CODEX_RISCV64_RELEASE_BASE=https://cnb.cool/sudoer/codex-riscv64/-/releases sh
+```
+
 安装器校验下载包的 SHA-256，并将 `codex` 链接放在 `~/.local/bin`。如果当前终端找不到 `codex`，先执行 `export PATH="$HOME/.local/bin:$PATH"`。
 
 如需安装指定版本或切换回旧版，从发布列表复制 `riscv-vX.Y.Z-rN` 标签并替换命令中的 `TAG`。 [版本与下载](https://github.com/sudaoer/codex-riscv64/releases)

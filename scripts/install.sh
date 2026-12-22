@@ -2,6 +2,8 @@
 set -eu
 
 repository="${CODEX_RISCV64_REPOSITORY:-sudaoer/codex-riscv64}"
+release_base="${CODEX_RISCV64_RELEASE_BASE:-https://github.com/${repository}/releases}"
+release_base="${release_base%/}"
 install_root="${CODEX_RISCV64_INSTALL_ROOT:-${CODEX_HOME:-${HOME}/.codex}/packages/standalone}"
 bin_dir="${CODEX_RISCV64_BIN_DIR:-${HOME}/.local/bin}"
 release_tag="latest"
@@ -104,9 +106,9 @@ if [ -z "$release_json_path" ]; then
   fi
   release_json_path="$temporary_dir/release.json"
   if [ "$release_tag" = "latest" ]; then
-    metadata_url="https://github.com/${repository}/releases/latest/download/release.json"
+    metadata_url="${release_base}/latest/download/release.json"
   else
-    metadata_url="https://github.com/${repository}/releases/download/${release_tag}/release.json"
+    metadata_url="${release_base}/download/${release_tag}/release.json"
   fi
   curl -fsSL "$metadata_url" -o "$release_json_path"
 fi
@@ -155,7 +157,7 @@ expected_size="$(sed -n '4p' "$metadata_fields")"
 
 if [ -z "$archive_path" ]; then
   archive_path="$temporary_dir/$asset_name"
-  archive_url="https://github.com/${repository}/releases/download/${resolved_tag}/${asset_name}"
+  archive_url="${release_base}/download/${resolved_tag}/${asset_name}"
   curl -fsSL "$archive_url" -o "$archive_path"
 fi
 

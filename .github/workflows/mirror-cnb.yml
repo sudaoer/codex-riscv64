@@ -1,0 +1,56 @@
+name: 同步 CNB 发行版
+
+on:
+  workflow_run:
+    workflows: ["Publish validated candidate"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 正式版标签，留空同步最新版本
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-cnb
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: >-
+      github.repository == 'sudaoer/codex-riscv64' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 同步主分支、正式版标签和附件
+        env:
+          CNB_REPO: sudoer/codex-riscv64
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          : "${CNB_TOKEN:?缺少 CNB_TOKEN}"
+          if [[ -z "$TAG" ]]; then
+            TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          fi
+          [[ "$TAG" =~ ^riscv-v[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq 'select(.draft == false and .prerelease == false) | .tag_name' | grep -Fx "$TAG"
+          export GIT_ASKPASS="$RUNNER_TEMP/cnb-askpass"
+          printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$CNB_TOKEN"' > "$GIT_ASKPASS"
+          chmod 700 "$GIT_ASKPASS"
+          git push "https://cnb@cnb.cool/$CNB_REPO.git" HEAD:refs/heads/main "refs/tags/$TAG:refs/tags/$TAG"
+          python3 scripts/mirror_cnb.py --repo "$CNB_REPO" --tag "$TAG"
