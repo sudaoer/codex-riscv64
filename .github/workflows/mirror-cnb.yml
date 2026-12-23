@@ -1,10 +1,6 @@
 name: 同步 CNB 发行版
 
 on:
-  workflow_run:
-    workflows: ["Publish validated candidate"]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
@@ -24,8 +20,7 @@ jobs:
   mirror:
     if: >-
       github.repository == 'sudaoer/codex-riscv64' &&
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

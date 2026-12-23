@@ -17,6 +17,20 @@ class PublishWorkflowTests(unittest.TestCase):
         self.workflow = (ROOT / ".github/workflows/publish.yml").read_text()
         self.preflight, self.publish = self.workflow.split("\n  publish:\n", 1)
 
+    def test_dispatch_mirrors_the_published_tag(self) -> None:
+        publish, dispatch = self.publish.split("\n  dispatch-mirror:\n")
+        self.assertIn("jq -er '.release_tag' publish-result.json", publish)
+        self.assertIn("release_tag: ${{ steps.release.outputs.release_tag }}", publish)
+        self.assertNotIn("actions: write", publish)
+        self.assertIn("needs: publish", dispatch)
+        self.assertIn("actions: write", dispatch)
+        self.assertIn("TAG: ${{ needs.publish.outputs.release_tag }}", dispatch)
+        self.assertIn('gh workflow run mirror-cnb.yml --repo "$GITHUB_REPOSITORY" --ref main', dispatch)
+        self.assertIn('-f tag="${TAG:?', dispatch)
+        mirror = (ROOT / ".github/workflows/mirror-cnb.yml").read_text()
+        self.assertIn("workflow_dispatch:", mirror)
+        self.assertNotIn("workflow_run", mirror)
+
     def test_only_main_can_enter_publication(self) -> None:
         self.assertIn("if: github.ref == 'refs/heads/main'", self.preflight)
         self.assertIn("needs: preflight", self.publish)
